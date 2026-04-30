@@ -473,6 +473,11 @@ async function getServicePriceMap() {
 }
 
 function getAppointmentServicePrice(appointment, servicePriceMap) {
+  const snapshotPrice = Number(appointment?.servicePrice || 0);
+  if (snapshotPrice > 0) {
+    return snapshotPrice;
+  }
+
   const serviceName = String(appointment?.service || "")
     .trim()
     .toLowerCase();

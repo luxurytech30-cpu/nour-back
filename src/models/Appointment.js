@@ -16,7 +16,16 @@ const AppointmentSchema = new mongoose.Schema(
     phone: { type: String, default: "", trim: true },
     normalizedPhone: { type: String, default: "", index: true },
 
+    serviceId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "service",
+      default: null,
+      index: true,
+    },
+    serviceKey: { type: String, default: "", trim: true },
     service: { type: String, default: "" },
+    serviceDurationMin: { type: Number, default: 0 },
+    servicePrice: { type: Number, default: 0 },
     notes: { type: String, default: "" },
 
     status: {

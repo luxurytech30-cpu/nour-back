@@ -390,6 +390,7 @@ const {
   BLOCKING_CUSTOMER_STATUSES,
   buildCustomerFutureAppointmentQuery,
 } = require("../utils/appointmentRules");
+const { resolveBarberServiceSelection } = require("../utils/barberServices");
 
 const ok = (data) => ({ success: true, data });
 const fail = (message) => ({ success: false, message });
@@ -634,7 +635,9 @@ router.post("/", async (req, res) => {
     }
 
     const [barber, service] = await Promise.all([
-      Barber.findById(barberId).select("_id name isActive slotMinutes").lean(),
+      Barber.findById(barberId)
+        .select("_id name isActive slotMinutes barberServices")
+        .lean(),
       Service.findById(serviceId).select("_id name active").lean(),
     ]);
 
@@ -644,6 +647,16 @@ router.post("/", async (req, res) => {
 
     if (!service) {
       return res.status(404).json(fail("Service not found"));
+    }
+
+    try {
+      await resolveBarberServiceSelection({
+        barberId,
+        serviceId,
+        barber,
+      });
+    } catch (error) {
+      return res.status(error.status || 400).json(fail(error.message));
     }
 
     const cleanPhone = String(phone || "").trim();
@@ -854,7 +867,15 @@ router.post("/:id/accept", async (req, res) => {
       return res.status(404).json(fail("Service not found"));
     }
 
-    const slotMinutes = Number(barber.slotMinutes || 30);
+    const selectedService = await resolveBarberServiceSelection({
+      barberId: item.barberId,
+      serviceId: item.serviceId,
+      barber,
+    });
+
+    const slotMinutes = Number(
+      selectedService.durationMin || barber.slotMinutes || 30,
+    );
     const { startAt, endAt } = makeStartEnd(
       item.date,
       appointmentTime,
@@ -879,7 +900,11 @@ router.post("/:id/accept", async (req, res) => {
         endAt,
         customerName: item.customerName || "לקוח",
         phone: item.phone || "",
+        serviceId: selectedService.serviceId,
+        serviceKey: selectedService.serviceKey || "",
         service: service.name || "",
+        serviceDurationMin: Number(selectedService.durationMin || 0),
+        servicePrice: Number(selectedService.price || 0),
         notes: item.notes || "",
         status: "booked",
         source: "waitlist",

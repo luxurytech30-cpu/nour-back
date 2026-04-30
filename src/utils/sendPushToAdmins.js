@@ -19,58 +19,47 @@ async function sendPushToRelevantAdmins({
       includeMainAdmins,
     });
 
-    const orConditions = [];
+    const userQuery = {
+      role: "admin",
+      $or: [],
+    };
 
     if (includeMainAdmins) {
-      orConditions.push({ isMainAdmin: true });
+      userQuery.$or.push({ isMainAdmin: true });
     }
-
-    let linkedBarberUserIds = [];
 
     if (barberId) {
-      orConditions.push({ barberId });
-
-      const linkedUsers = await User.find({
-        role: "admin",
-        barberId,
-      })
-        .select("_id")
-        .lean();
-
-      linkedBarberUserIds = linkedUsers.map((user) => user._id);
-
-      if (linkedBarberUserIds.length) {
-        orConditions.push({ userId: { $in: linkedBarberUserIds } });
-      }
+      userQuery.$or.push({ barberId });
     }
 
-    console.log("PUSH OR CONDITIONS:", JSON.stringify(orConditions, null, 2));
+    if (!userQuery.$or.length) {
+      console.log("NO TARGET CONDITIONS");
+      console.log("========== PUSH END ==========");
+      return;
+    }
+
+    const targetUsers = await User.find(userQuery).select("_id barberId isMainAdmin").lean();
+    const targetUserIds = [...new Set(targetUsers.map((user) => String(user._id)).filter(Boolean))];
+
     console.log(
-      "LINKED BARBER USER IDS:",
-      linkedBarberUserIds.map((id) => String(id)),
+      "TARGET PUSH USERS:",
+      targetUsers.map((user) => ({
+        _id: String(user._id),
+        barberId: user.barberId ? String(user.barberId) : null,
+        isMainAdmin: !!user.isMainAdmin,
+      })),
     );
 
-    if (!orConditions.length) {
-      console.log("NO TARGET CONDITIONS");
+    if (!targetUserIds.length) {
+      console.log("NO TARGET USERS");
       console.log("========== PUSH END ==========");
       return;
     }
 
     const devices = await AdminDevice.find({
       enabled: true,
-      $or: orConditions,
+      userId: { $in: targetUserIds },
     }).lean();
-
-    if (barberId && linkedBarberUserIds.length) {
-      await AdminDevice.updateMany(
-        {
-          enabled: true,
-          userId: { $in: linkedBarberUserIds },
-          $or: [{ barberId: null }, { barberId: { $exists: false } }],
-        },
-        { $set: { barberId } },
-      );
-    }
 
     console.log(
       "MATCHED DEVICES:",

@@ -1,6 +1,8 @@
 const express = require("express");
 const Service = require("../models/Service");
+const Barber = require("../models/Barber");
 const { requireAuth } = require("../middleware/auth");
+const { buildPublicServiceList } = require("../utils/barberServices");
 const router = express.Router();
 
 function requireAdmin(req, res, next) {
@@ -22,15 +24,20 @@ function requireAdmin(req, res, next) {
 router.get("/", async (req, res) => {
   try {
     const onlyActive = String(req.query.active || "") === "1";
-    const filter = onlyActive ? { isActive: true } : {};
+    const barberId = String(req.query.barberId || "").trim();
 
-    const services = await Service.find(filter).sort({
-      sortOrder: 1,
-      createdAt: -1,
-    });
+    if (onlyActive) {
+      const services = await buildPublicServiceList({
+        barberId: barberId || null,
+      });
+      return res.json({ services });
+    }
+
+    const services = await Service.find({}).sort({ sortOrder: 1, createdAt: -1 });
 
     res.json({ services });
   } catch (err) {
+    console.error("LIST SERVICES ERROR:", err);
     res.status(500).json({ message: "Failed to list services" });
   }
 });
@@ -40,12 +47,30 @@ router.get("/", async (req, res) => {
  */
 router.get("/admin/all", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const barbers = await Barber.find({})
+      .select("_id barberServices")
+      .lean();
+
+    const assignmentCounts = new Map();
+    for (const barber of barbers) {
+      for (const item of barber.barberServices || []) {
+        const serviceId = String(item?.serviceId || "");
+        if (!serviceId) continue;
+        assignmentCounts.set(serviceId, (assignmentCounts.get(serviceId) || 0) + 1);
+      }
+    }
+
     const services = await Service.find({}).sort({
       sortOrder: 1,
       createdAt: -1,
     });
 
-    res.json({ services });
+    res.json({
+      services: services.map((service) => ({
+        ...service.toObject(),
+        assignedBarbersCount: assignmentCounts.get(String(service._id)) || 0,
+      })),
+    });
   } catch (err) {
     res.status(500).json({ message: "Failed to list services" });
   }

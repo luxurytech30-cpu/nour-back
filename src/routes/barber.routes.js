@@ -3,6 +3,10 @@ const Barber = require("../models/Barber");
 const User = require("../models/User");
 const { requireAdmin } = require("../middleware/admin");
 const { requireAuth } = require("../middleware/auth");
+const {
+  hydrateBarberServices,
+  normalizeBarberServicesInput,
+} = require("../utils/barberServices");
 
 const upload = require("../middleware/upload");
 const cloudinary = require("../config/cloudinary");
@@ -77,6 +81,7 @@ function pickBody(req) {
   b.weeklyHours = parseMaybeJSON(b.weeklyHours);
   b.weeklyBreaks = parseMaybeJSON(b.weeklyBreaks);
   b.overrides = parseMaybeJSON(b.overrides);
+  b.barberServices = parseMaybeJSON(b.barberServices);
 
   if ("isActive" in b) b.isActive = toBool(b.isActive, true);
   if ("slotMinutes" in b) b.slotMinutes = toNum(b.slotMinutes, 30);
@@ -90,6 +95,16 @@ function pickBody(req) {
   if (typeof b.password === "string") b.password = b.password.trim();
 
   return b;
+}
+
+async function serializeBarber(barber) {
+  if (!barber) return null;
+  const plain = typeof barber.toObject === "function" ? barber.toObject() : barber;
+
+  return {
+    ...plain,
+    barberServices: await hydrateBarberServices(plain.barberServices || []),
+  };
 }
 
 // ---------- GET list ----------
@@ -113,10 +128,12 @@ router.get("/", async (req, res) => {
 
     const userMap = new Map(linkedUsers.map((u) => [String(u.barberId), u]));
 
-    const enriched = list.map((barber) => ({
-      ...barber,
-      linkedUser: userMap.get(String(barber._id)) || null,
-    }));
+    const enriched = await Promise.all(
+      list.map(async (barber) => ({
+        ...(await serializeBarber(barber)),
+        linkedUser: userMap.get(String(barber._id)) || null,
+      })),
+    );
 
     res.json(enriched);
   } catch (e) {
@@ -136,7 +153,7 @@ router.get("/:id", async (req, res) => {
       .lean();
 
     res.json({
-      ...barber,
+      ...(await serializeBarber(barber)),
       linkedUser: linkedUser || null,
     });
   } catch (e) {
@@ -195,6 +212,7 @@ router.post(
         overrides: Array.isArray(b.overrides) ? b.overrides : [],
         slotMinutes: b.slotMinutes || 30,
         timezone: b.timezone || "Asia/Jerusalem",
+        barberServices: normalizeBarberServicesInput(b.barberServices || []),
       });
 
       const createdUser = await User.create({
@@ -208,7 +226,7 @@ router.post(
       });
 
       res.json({
-        barber: createdBarber,
+        barber: await serializeBarber(createdBarber),
         user: {
           _id: createdUser._id,
           name: createdUser.name,
@@ -281,6 +299,9 @@ router.patch(
       if (typeof b.weeklyBreaks !== "undefined")
         barber.weeklyBreaks = b.weeklyBreaks;
       if (typeof b.overrides !== "undefined") barber.overrides = b.overrides;
+      if (typeof b.barberServices !== "undefined") {
+        barber.barberServices = normalizeBarberServicesInput(b.barberServices);
+      }
       if (typeof b.image !== "undefined") barber.image = b.image;
 
       await barber.save();
@@ -315,7 +336,7 @@ router.patch(
       }
 
       res.json({
-        barber,
+        barber: await serializeBarber(barber),
         user: linkedUser
           ? {
               _id: linkedUser._id,

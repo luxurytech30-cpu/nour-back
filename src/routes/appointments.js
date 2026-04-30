@@ -16,6 +16,7 @@ const {
   normalizeCustomerPhone,
   upsertCustomer,
 } = require("../utils/customerStore");
+const { resolveBarberServiceSelection } = require("../utils/barberServices");
 const {
   BLOCKING_BARBER_STATUSES,
   BLOCKING_CUSTOMER_STATUSES,
@@ -124,13 +125,46 @@ function serializePublicAppointment(appointment) {
     endAt: appointment.endAt,
     customerName: appointment.customerName,
     phone: appointment.phone,
+    serviceId: appointment.serviceId || null,
     service: appointment.service,
+    serviceDurationMin: appointment.serviceDurationMin || 0,
+    servicePrice: appointment.servicePrice || 0,
     notes: appointment.notes,
     status: appointment.status,
     bookingCode: appointment.bookingCode,
     manageToken: appointment.manageToken,
     canManage: canClientManageAppointment(appointment),
     cutoffMinutes: appointment.clientEditCutoffMinutes,
+  };
+}
+
+async function resolveAppointmentServicePayload({
+  barberId,
+  serviceId = null,
+  serviceName = "",
+  startAt = null,
+  endAt = null,
+}) {
+  const resolvedService = await resolveBarberServiceSelection({
+    barberId,
+    serviceId,
+    serviceName,
+  });
+
+  const finalStartAt = startAt ? new Date(startAt) : null;
+  let finalEndAt = endAt ? new Date(endAt) : null;
+
+  if (!finalEndAt && finalStartAt) {
+    finalEndAt = new Date(finalStartAt);
+    finalEndAt.setMinutes(
+      finalEndAt.getMinutes() + Number(resolvedService.durationMin || 0),
+    );
+  }
+
+  return {
+    ...resolvedService,
+    startAt: finalStartAt,
+    endAt: finalEndAt,
   };
 }
 
@@ -599,7 +633,10 @@ router.get("/", requireAuth, async (req, res) => {
           phone: a.phone || "",
         },
         service: {
+          _id: a.serviceId ? String(a.serviceId) : "",
           name: a.service || "",
+          price: Number(a.servicePrice || 0),
+          durationMin: Number(a.serviceDurationMin || 0),
         },
         bookingCode: a.bookingCode || null,
         manageToken: a.manageToken || null,
@@ -636,41 +673,25 @@ router.post("/", optionalAuth, async (req, res) => {
     let finalCustomerName = customerName ? String(customerName).trim() : "";
     let finalPhone = phone ? String(phone).trim() : "";
     let finalService = service ? String(service).trim() : "";
+    let finalServiceId = serviceId ? String(serviceId).trim() : "";
+    let finalServiceDurationMin = 0;
+    let finalServicePrice = 0;
+    let finalServiceKey = "";
     let finalNormalizedPhone = "";
 
-    if (!finalStartAt && !finalEndAt && date && time && finalBarberId) {
-      const start = new Date(`${date}T${time}:00`);
-      if (Number.isNaN(start.getTime())) {
-        return res.status(400).json({ message: "Invalid date/time" });
-      }
-
-      const barber = await Barber.findById(finalBarberId).lean();
-      if (!barber) {
-        return res.status(404).json({ message: "Barber not found" });
-      }
-
-      const slotMinutes = Number(barber.slotMinutes || 30);
-
-      const end = new Date(start);
-      end.setMinutes(end.getMinutes() + slotMinutes);
-
-      finalStartAt = start;
-      finalEndAt = end;
-    }
-
-    if (!finalService && serviceId) {
-      const Service = require("../models/Service");
-      const serviceDoc = await Service.findById(serviceId).lean();
-      if (serviceDoc) {
-        finalService = serviceDoc.name || "";
-      }
+    if (!finalStartAt && date && time && finalBarberId) {
+      finalStartAt = new Date(`${date}T${time}:00`);
     }
 
     if (!finalCustomerName && customerId) {
       finalCustomerName = "לקוח";
     }
 
-    if (!finalBarberId || !finalStartAt || !finalEndAt) {
+    if (!finalBarberId) {
+      return res.status(400).json({ message: "Barber is required" });
+    }
+
+    if (!finalStartAt) {
       return res.status(400).json({ message: "Missing fields" });
     }
 
@@ -684,8 +705,22 @@ router.post("/", optionalAuth, async (req, res) => {
 
     finalNormalizedPhone = normalizeCustomerPhone(finalPhone);
 
-    const s = new Date(finalStartAt);
-    const e = new Date(finalEndAt);
+    const resolvedService = await resolveAppointmentServicePayload({
+      barberId: finalBarberId,
+      serviceId: finalServiceId || null,
+      serviceName: finalService,
+      startAt: finalStartAt,
+      endAt: finalEndAt,
+    });
+
+    finalServiceId = resolvedService.serviceId;
+    finalService = resolvedService.serviceName;
+    finalServiceDurationMin = Number(resolvedService.durationMin || 0);
+    finalServicePrice = Number(resolvedService.price || 0);
+    finalServiceKey = resolvedService.serviceKey || "";
+
+    const s = new Date(resolvedService.startAt);
+    const e = new Date(resolvedService.endAt);
     console.log("=== POST /api/appointments ===");
     console.log("raw body:", req.body);
     console.log("finalBarberId:", finalBarberId);
@@ -778,7 +813,11 @@ router.post("/", optionalAuth, async (req, res) => {
         customerName: finalCustomerName,
         phone: finalPhone,
         normalizedPhone: finalNormalizedPhone,
+        serviceId: finalServiceId,
+        serviceKey: finalServiceKey,
         service: finalService,
+        serviceDurationMin: finalServiceDurationMin,
+        servicePrice: finalServicePrice,
         notes: notes ? String(notes).trim() : "",
         status: "booked",
         manageToken: generateManageToken(),
@@ -933,7 +972,16 @@ router.patch("/public/:token", async (req, res) => {
     const oldBarberId = appointment.barberId;
     const oldStartAt = appointment.startAt;
 
-    const { barberId, startAt, endAt, service, notes, customerName, phone } =
+    const {
+      barberId,
+      startAt,
+      endAt,
+      service,
+      serviceId,
+      notes,
+      customerName,
+      phone,
+    } =
       req.body;
 
     const nextBarberId = barberId ?? appointment.barberId;
@@ -942,16 +990,15 @@ router.patch("/public/:token", async (req, res) => {
       : new Date(appointment.startAt);
     let nextEndAt = endAt ? new Date(endAt) : new Date(appointment.endAt);
 
-    if (!endAt && (startAt || barberId)) {
-      const barber = await Barber.findById(nextBarberId).lean();
-      if (!barber) {
-        return res.status(404).json({ message: "Barber not found" });
-      }
+    const resolvedService = await resolveAppointmentServicePayload({
+      barberId: nextBarberId,
+      serviceId: serviceId ?? appointment.serviceId ?? null,
+      serviceName: service ?? appointment.service ?? "",
+      startAt: nextStartAt,
+      endAt: endAt ? nextEndAt : null,
+    });
 
-      const slotMinutes = Number(barber.slotMinutes || 30);
-      nextEndAt = new Date(nextStartAt);
-      nextEndAt.setMinutes(nextEndAt.getMinutes() + slotMinutes);
-    }
+    nextEndAt = new Date(resolvedService.endAt);
 
     if (
       Number.isNaN(nextStartAt.getTime()) ||
@@ -988,7 +1035,11 @@ router.patch("/public/:token", async (req, res) => {
       appointment.barberId = nextBarberId;
       appointment.startAt = nextStartAt;
       appointment.endAt = nextEndAt;
-      appointment.service = service ?? appointment.service;
+      appointment.serviceId = resolvedService.serviceId;
+      appointment.serviceKey = resolvedService.serviceKey || "";
+      appointment.service = resolvedService.serviceName;
+      appointment.serviceDurationMin = Number(resolvedService.durationMin || 0);
+      appointment.servicePrice = Number(resolvedService.price || 0);
       appointment.notes = notes ?? appointment.notes;
       appointment.customerName = customerName ?? appointment.customerName;
       appointment.phone = phone ?? appointment.phone;
@@ -1063,6 +1114,7 @@ router.patch("/:id", requireAuth, async (req, res) => {
       "customerName",
       "phone",
       "service",
+      "serviceId",
       "notes",
       "status",
       "startAt",
@@ -1080,6 +1132,23 @@ router.patch("/:id", requireAuth, async (req, res) => {
 
     appt.startAt = new Date(appt.startAt);
     appt.endAt = new Date(appt.endAt);
+
+    if (appt.status !== "cancelled") {
+      const resolvedService = await resolveAppointmentServicePayload({
+        barberId: appt.barberId,
+        serviceId: appt.serviceId,
+        serviceName: appt.service,
+        startAt: appt.startAt,
+        endAt: appt.endAt,
+      });
+
+      appt.serviceId = resolvedService.serviceId;
+      appt.serviceKey = resolvedService.serviceKey || "";
+      appt.service = resolvedService.serviceName;
+      appt.serviceDurationMin = Number(resolvedService.durationMin || 0);
+      appt.servicePrice = Number(resolvedService.price || 0);
+      appt.endAt = new Date(resolvedService.endAt);
+    }
 
     if (
       Number.isNaN(appt.startAt.getTime()) ||

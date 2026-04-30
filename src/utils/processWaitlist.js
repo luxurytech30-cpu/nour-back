@@ -211,6 +211,7 @@ const Barber = require("../models/Barber");
 const Appointment = require("../models/Appointment");
 const Service = require("../models/Service");
 const { sendWhatsAppToPhone } = require("./sendMessageWa");
+const { resolveBarberServiceSelection } = require("./barberServices");
 
 const ADMIN_WHATSAPP_PHONE = process.env.ADMIN_WHATSAPP_PHONE || "0543596761";
 
@@ -307,11 +308,23 @@ async function expireOldNotifiedItems(barberId, date) {
   await reindexWaitlist(barberId, date);
 }
 
-async function getAvailableSlotsForBarberDate(barberId, date) {
+async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) {
   const barber = await Barber.findById(barberId).lean();
   if (!barber) return { slots: [], slotMinutes: 30 };
 
-  const slotMinutes = Number(barber.slotMinutes || 30);
+  let slotMinutes = Number(barber.slotMinutes || 30);
+  if (serviceId) {
+    try {
+      const selectedService = await resolveBarberServiceSelection({
+        barberId,
+        serviceId,
+        barber,
+      });
+      slotMinutes = Number(selectedService.durationMin || slotMinutes);
+    } catch {
+      return { slots: [], slotMinutes };
+    }
+  }
   const dow = new Date(`${date}T00:00:00`).getDay();
   const dayKey = String(dow);
 
@@ -427,12 +440,16 @@ async function processWaitlistForBarberDate(barberId, date) {
 
   if (!waiting.length) return null;
 
-  const availability = await getAvailableSlotsForBarberDate(barberId, date);
-  const freeStarts = availability.slots.map((s) => s.start);
-
-  if (!freeStarts.length) return null;
-
   for (const item of waiting) {
+    const availability = await getAvailableSlotsForBarberDate(
+      barberId,
+      date,
+      item.serviceId,
+    );
+    const freeStarts = availability.slots.map((slot) => slot.start);
+
+    if (!freeStarts.length) continue;
+
     let matchedTime = null;
 
     if (item.preferredTime && freeStarts.includes(item.preferredTime)) {

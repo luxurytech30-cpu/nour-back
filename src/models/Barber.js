@@ -19,6 +19,21 @@ const DateOverrideSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const BarberServiceSchema = new mongoose.Schema(
+  {
+    serviceId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "service",
+      required: true,
+    },
+    price: { type: Number, required: true, min: 0 },
+    durationMin: { type: Number, required: true, min: 1 },
+    isActive: { type: Boolean, default: true },
+    sortOrder: { type: Number, default: 0 },
+  },
+  { _id: false },
+);
+
 const BarberSchema = new mongoose.Schema(
   {
     // existing
@@ -39,6 +54,7 @@ const BarberSchema = new mongoose.Schema(
     weeklyBreaks: { type: Map, of: [TimeRangeSchema], default: {} }, // "0".."6"
 
     overrides: { type: [DateOverrideSchema], default: [] },
+    barberServices: { type: [BarberServiceSchema], default: [] },
   },
   { timestamps: true },
 );

@@ -1,7 +1,7 @@
 const router = require("express").Router();
 const Barber = require("../models/Barber");
 const Appointment = require("../models/Appointment");
-const Service = require("../models/Service");
+const { resolveBarberServiceSelection } = require("../utils/barberServices");
 const fail = (message) => ({ success: false, error: message });
 const ok = (data) => ({ success: true, data });
 
@@ -101,8 +101,26 @@ function getBarberHoursForDate(barber, date) {
   };
 }
 
-async function buildBarberAvailability(barber, date) {
-  const slotMinutes = Number(barber.slotMinutes || 30);
+async function buildBarberAvailability(barber, date, serviceId = null) {
+  let slotMinutes = Number(barber.slotMinutes || 30);
+
+  if (serviceId) {
+    try {
+      const selectedService = await resolveBarberServiceSelection({
+        barberId: barber._id,
+        serviceId,
+        barber,
+      });
+      slotMinutes = Number(selectedService.durationMin || slotMinutes);
+    } catch (error) {
+      return {
+        barberId: String(barber._id),
+        barberName: barber.name || "",
+        slotMinutes,
+        slots: [],
+      };
+    }
+  }
 
   const { isClosed, hours, breaks } = getBarberHoursForDate(barber, date);
 
@@ -155,7 +173,7 @@ async function buildBarberAvailability(barber, date) {
 // GET /api/availability/any/all?date=YYYY-MM-DD
 router.get("/any/all", async (req, res) => {
   try {
-    const { date } = req.query;
+    const { date, serviceId = "" } = req.query;
 
     if (!isDate(date)) {
       return res.status(400).json(fail("date must be YYYY-MM-DD"));
@@ -168,7 +186,9 @@ router.get("/any/all", async (req, res) => {
     }
 
     const allAvailability = await Promise.all(
-      barbers.map((barber) => buildBarberAvailability(barber, date)),
+      barbers.map((barber) =>
+        buildBarberAvailability(barber, date, String(serviceId || "").trim() || null),
+      ),
     );
 
     const slotMap = new Map();
@@ -212,7 +232,7 @@ router.get("/any/all", async (req, res) => {
 router.get("/:barberId", async (req, res) => {
   try {
     const { barberId } = req.params;
-    const { date } = req.query;
+    const { date, serviceId = "" } = req.query;
 
     if (!isDate(date)) {
       return res.status(400).json(fail("date must be YYYY-MM-DD"));
@@ -223,7 +243,11 @@ router.get("/:barberId", async (req, res) => {
       return res.status(404).json(fail("Barber not found"));
     }
 
-    const availability = await buildBarberAvailability(barber, date);
+    const availability = await buildBarberAvailability(
+      barber,
+      date,
+      String(serviceId || "").trim() || null,
+    );
 
     res.json(
       ok({
