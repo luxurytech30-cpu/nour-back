@@ -5,6 +5,10 @@ const Barber = require("../models/Barber");
 const Customer = require("../models/Customer");
 const BarberBookingLock = require("../models/BarberBookingLock");
 const { requireAuth, optionalAuth } = require("../middleware/auth");
+const {
+  getMainAdminStatusForUser,
+  getAuthorizedBarberId,
+} = require("../middleware/admin");
 const { validateAppointmentAgainstSchedule } = require("../utils/schedule");
 const {
   sendWhatsAppToPhone,
@@ -28,6 +32,14 @@ console.log("✅ appointments routes file loaded");
 
 const isAdmin = (req) => req.user?.role === "admin";
 const ADMIN_WHATSAPP_PHONE = process.env.ADMIN_WHATSAPP_PHONE || "0543596761";
+
+async function canAdminAccessBarber(req, barberId) {
+  if (!isAdmin(req)) return false;
+  if (await getMainAdminStatusForUser(req.user)) return true;
+
+  const ownBarberId = await getAuthorizedBarberId(req);
+  return !!ownBarberId && String(ownBarberId) === String(barberId || "");
+}
 
 function generateManageToken() {
   return crypto.randomBytes(32).toString("hex");
@@ -595,7 +607,14 @@ router.get("/", requireAuth, async (req, res) => {
       q.startAt = { $gte: dayStart, $lte: dayEnd };
     }
 
-    if (!isAdmin(req)) {
+    if (isAdmin(req)) {
+      const isMainAdmin = await getMainAdminStatusForUser(req.user);
+      if (!isMainAdmin) {
+        const ownBarberId = await getAuthorizedBarberId(req);
+        if (!ownBarberId) return res.json({ appointments: [] });
+        q.barberId = ownBarberId;
+      }
+    } else {
       if (!req.user?._id) {
         return res.status(401).json({ message: "Unauthorized" });
       }
@@ -689,6 +708,12 @@ router.post("/", optionalAuth, async (req, res) => {
 
     if (!finalBarberId) {
       return res.status(400).json({ message: "Barber is required" });
+    }
+
+    if (admin && !(await canAdminAccessBarber(req, finalBarberId))) {
+      return res
+        .status(403)
+        .json({ message: "You can only manage your own appointments" });
     }
 
     if (!finalStartAt) {
@@ -1104,6 +1129,10 @@ router.patch("/:id", requireAuth, async (req, res) => {
       if (new Date() >= cutoffTime) {
         return res.status(403).json({ message: "Too late (2 hour cutoff)" });
       }
+    } else if (!(await canAdminAccessBarber(req, appt.barberId))) {
+      return res
+        .status(403)
+        .json({ message: "You can only manage your own appointments" });
     }
 
     const oldBarberId = appt.barberId;
@@ -1126,6 +1155,12 @@ router.patch("/:id", requireAuth, async (req, res) => {
     for (const k of Object.keys(req.body)) {
       if (!allowed.includes(k)) continue;
       appt[k] = req.body[k];
+    }
+
+    if (admin && !(await canAdminAccessBarber(req, appt.barberId))) {
+      return res
+        .status(403)
+        .json({ message: "You can only move appointments inside your barber" });
     }
 
     appt.normalizedPhone = normalizeCustomerPhone(appt.phone);
@@ -1236,6 +1271,10 @@ router.delete("/:id", requireAuth, async (req, res) => {
       if (new Date() >= cutoffTime) {
         return res.status(403).json({ message: "Too late (2 hour cutoff)" });
       }
+    } else if (!(await canAdminAccessBarber(req, appt.barberId))) {
+      return res
+        .status(403)
+        .json({ message: "You can only manage your own appointments" });
     }
 
     appt.status = "cancelled";
@@ -1266,6 +1305,12 @@ router.delete("/:id/hard", requireAuth, async (req, res) => {
     const existing = await Appointment.findById(req.params.id);
     if (!existing) {
       return res.status(404).json({ message: "Not found" });
+    }
+
+    if (!(await canAdminAccessBarber(req, existing.barberId))) {
+      return res
+        .status(403)
+        .json({ message: "You can only manage your own appointments" });
     }
 
     await Appointment.findByIdAndDelete(req.params.id);

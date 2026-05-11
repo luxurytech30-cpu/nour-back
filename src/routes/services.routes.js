@@ -2,20 +2,9 @@ const express = require("express");
 const Service = require("../models/Service");
 const Barber = require("../models/Barber");
 const { requireAuth } = require("../middleware/auth");
+const { requireAdmin, requireMainAdmin } = require("../middleware/admin");
 const { buildPublicServiceList } = require("../utils/barberServices");
 const router = express.Router();
-
-function requireAdmin(req, res, next) {
-  if (!req.user) {
-    return res.status(401).json({ message: "Unauthorized" });
-  }
-
-  if (req.user.role !== "admin") {
-    return res.status(403).json({ message: "Admin only" });
-  }
-
-  next();
-}
 
 /**
  * PUBLIC
@@ -76,7 +65,7 @@ router.get("/admin/all", requireAuth, requireAdmin, async (req, res) => {
   }
 });
 
-router.post("/admin",requireAuth, requireAdmin, async (req, res) => {
+router.post("/admin",requireAuth, requireMainAdmin, async (req, res) => {
   try {
     const { name, price, durationMin } = req.body;
 
@@ -120,7 +109,7 @@ router.post("/admin",requireAuth, requireAdmin, async (req, res) => {
     res.status(500).json({ message: "Failed to create service" });
   }
 });
-router.patch("/admin/:id",requireAuth, requireAdmin, async (req, res) => {
+router.patch("/admin/:id",requireAuth, requireMainAdmin, async (req, res) => {
   try {
     const { name, price, durationMin, isActive, sortOrder, description } =
       req.body;
@@ -136,14 +125,25 @@ router.patch("/admin/:id",requireAuth, requireAdmin, async (req, res) => {
       .replace(/\s+/g, "-")
       .replace(/[^\w\u0590-\u05ff-]+/g, "");
 
+    const newPrice = Number(price);
+    const newDurationMin = Number(durationMin);
+
+    const existing = await Service.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ message: "Service not found" });
+    }
+
+    const priceChanged = existing.price !== newPrice;
+    const durationChanged = existing.durationMin !== newDurationMin;
+
     const updated = await Service.findByIdAndUpdate(
       req.params.id,
       {
         $set: {
           key: generatedKey,
           name: cleanName,
-          price: Number(price),
-          durationMin: Number(durationMin),
+          price: newPrice,
+          durationMin: newDurationMin,
           isActive: isActive ?? true,
           sortOrder: Number(sortOrder ?? 0),
           description: String(description ?? "").trim(),
@@ -152,8 +152,16 @@ router.patch("/admin/:id",requireAuth, requireAdmin, async (req, res) => {
       { new: true },
     );
 
-    if (!updated) {
-      return res.status(404).json({ message: "Service not found" });
+    if (priceChanged || durationChanged) {
+      const update = {};
+      if (priceChanged) update["barberServices.$[elem].price"] = newPrice;
+      if (durationChanged) update["barberServices.$[elem].durationMin"] = newDurationMin;
+
+      await Barber.updateMany(
+        { "barberServices.serviceId": existing._id },
+        { $set: update },
+        { arrayFilters: [{ "elem.serviceId": existing._id }] },
+      );
     }
 
     res.json({ service: updated });
@@ -170,7 +178,7 @@ router.patch("/admin/:id",requireAuth, requireAdmin, async (req, res) => {
   }
 });
 
-router.delete("/admin/:id", requireAuth, requireAdmin, async (req, res) => {
+router.delete("/admin/:id", requireAuth, requireMainAdmin, async (req, res) => {
   try {
     const deleted = await Service.findByIdAndDelete(req.params.id);
 

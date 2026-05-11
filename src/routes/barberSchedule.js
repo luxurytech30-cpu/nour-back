@@ -1,7 +1,11 @@
 const router = require("express").Router();
 const Barber = require("../models/Barber");
 const { requireAuth } = require("../middleware/auth");
-const { requireAdmin } = require("../middleware/admin");
+const {
+  requireAdmin,
+  getMainAdminStatusForUser,
+  getAuthorizedBarberId,
+} = require("../middleware/admin");
 
 // -------- helpers ----------
 const ok = (data) => ({ success: true, data });
@@ -65,6 +69,26 @@ function getDefaultWeeklyBreaks() {
   };
 }
 
+async function requireScheduleAccess(req, res, next) {
+  try {
+    const isMainAdmin = await getMainAdminStatusForUser(req.user);
+    if (isMainAdmin) return next();
+
+    const ownBarberId = await getAuthorizedBarberId(req);
+    if (
+      ownBarberId &&
+      String(ownBarberId) === String(req.params.barberId || "")
+    ) {
+      return next();
+    }
+
+    return res.status(403).json(fail("You can only manage your own schedule"));
+  } catch (error) {
+    console.error("requireScheduleAccess error:", error);
+    return res.status(500).json(fail("Failed to check schedule permissions"));
+  }
+}
+
 // ---------- PUBLIC READ ----------
 router.get("/:barberId", async (req, res) => {
   try {
@@ -91,6 +115,7 @@ router.put(
   "/:barberId/weekly-hours",
   requireAuth,
   requireAdmin,
+  requireScheduleAccess,
   async (req, res) => {
     try {
       const weeklyHours = normalizeMap(req.body.weeklyHours);
@@ -113,6 +138,7 @@ router.put(
   "/:barberId/weekly-breaks",
   requireAuth,
   requireAdmin,
+  requireScheduleAccess,
   async (req, res) => {
     try {
       const weeklyBreaks = normalizeMap(req.body.weeklyBreaks);
@@ -135,6 +161,7 @@ router.put(
   "/:barberId/weekly-schedule",
   requireAuth,
   requireAdmin,
+  requireScheduleAccess,
   async (req, res) => {
     try {
       const weeklyHours = normalizeMap(req.body.weeklyHours || {});
@@ -184,6 +211,7 @@ router.put(
   "/:barberId/reset-default-schedule",
   requireAuth,
   requireAdmin,
+  requireScheduleAccess,
   async (req, res) => {
     try {
       const barber = await Barber.findByIdAndUpdate(
@@ -222,6 +250,7 @@ router.post(
   "/:barberId/block-date",
   requireAuth,
   requireAdmin,
+  requireScheduleAccess,
   async (req, res) => {
     try {
       const { date, note = "" } = req.body;
@@ -253,6 +282,7 @@ router.post(
   "/:barberId/override-date",
   requireAuth,
   requireAdmin,
+  requireScheduleAccess,
   async (req, res) => {
     try {
       const {
@@ -293,6 +323,7 @@ router.delete(
   "/:barberId/override-date/:date",
   requireAuth,
   requireAdmin,
+  requireScheduleAccess,
   async (req, res) => {
     try {
       const date = req.params.date;

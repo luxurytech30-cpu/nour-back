@@ -6,7 +6,10 @@ async function resolveUserBarberId(user) {
   if (!user) return null;
 
   if (user.barberId) {
-    return user.barberId;
+    const existingBarber = await Barber.findById(user.barberId)
+      .select("_id")
+      .lean();
+    if (existingBarber?._id) return existingBarber._id;
   }
 
   const userPhone = normalizeIsraeliPhone(user.phone);
@@ -22,10 +25,12 @@ async function resolveUserBarberId(user) {
 
   if (!barberByPhone?._id) return null;
 
-  await User.updateOne(
-    { _id: user._id },
-    { $set: { barberId: barberByPhone._id } },
-  );
+  if (user._id) {
+    await User.updateOne(
+      { _id: user._id },
+      { $set: { barberId: barberByPhone._id } },
+    );
+  }
 
   return barberByPhone._id;
 }

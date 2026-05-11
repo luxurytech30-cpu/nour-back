@@ -2,6 +2,26 @@ const router = require("express").Router();
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const { resolveUserBarberId } = require("../utils/resolveUserBarberId");
+const { getMainAdminStatusForUser } = require("../middleware/admin");
+
+async function buildAuthUser(user) {
+  const barberId = await resolveUserBarberId(user);
+  const plain = typeof user.toObject === "function" ? user.toObject() : user;
+  const isMainAdmin = await getMainAdminStatusForUser({
+    ...plain,
+    barberId,
+  });
+
+  return {
+    _id: String(user._id),
+    name: user.name || "",
+    username: user.username || "",
+    phone: user.phone || "",
+    role: user.role || "user",
+    barberId: barberId ? String(barberId) : null,
+    isMainAdmin,
+  };
+}
 
 function signToken(user) {
   return jwt.sign(
@@ -32,20 +52,13 @@ router.post("/login", async (req, res) => {
       return res.status(401).json({ message: "שם משתמש או סיסמה שגויים" });
     }
 
-    const token = signToken(user);
+    const authUser = await buildAuthUser(user);
+    const token = signToken(authUser);
 
     return res.json({
       message: "התחברת בהצלחה",
       token,
-      user: {
-        _id: String(user._id),
-        name: user.name || "",
-        username: user.username || "",
-        phone: user.phone || "",
-        role: user.role || "user",
-        barberId: user.barberId ? String(user.barberId) : null,
-        isMainAdmin: !!user.isMainAdmin,
-      },
+      user: authUser,
     });
   } catch (error) {
     console.error("LOGIN ERROR:", error);
@@ -70,20 +83,13 @@ router.post("/register", async (req, res) => {
       role: "user",
     });
 
-    const token = signToken(user);
+    const authUser = await buildAuthUser(user);
+    const token = signToken(authUser);
 
     return res.status(201).json({
       message: "החשבון נוצר בהצלחה",
       token,
-      user: {
-        _id: String(user._id),
-        name: user.name || "",
-        username: user.username || "",
-        phone: user.phone || "",
-        role: user.role || "user",
-        barberId: user.barberId ? String(user.barberId) : null,
-        isMainAdmin: !!user.isMainAdmin,
-      },
+      user: authUser,
     });
   } catch (error) {
     console.error("REGISTER ERROR:", error);
@@ -107,19 +113,7 @@ router.get("/me", async (req, res) => {
       return res.json({ user: null });
     }
 
-    const barberId = await resolveUserBarberId(user);
-
-    return res.json({
-      user: {
-        _id: String(user._id),
-        name: user.name || "",
-        username: user.username || "",
-        phone: user.phone || "",
-        role: user.role || "user",
-        barberId: barberId ? String(barberId) : null,
-        isMainAdmin: !!user.isMainAdmin,
-      },
-    });
+    return res.json({ user: await buildAuthUser(user) });
   } catch (error) {
     return res.json({ user: null });
   }

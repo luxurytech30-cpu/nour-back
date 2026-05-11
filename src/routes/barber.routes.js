@@ -1,7 +1,12 @@
 const router = require("express").Router();
 const Barber = require("../models/Barber");
 const User = require("../models/User");
-const { requireAdmin } = require("../middleware/admin");
+const {
+  requireAdmin,
+  requireMainAdmin,
+  getMainAdminStatusForUser,
+  getAuthorizedBarberId,
+} = require("../middleware/admin");
 const { requireAuth } = require("../middleware/auth");
 const {
   hydrateBarberServices,
@@ -11,6 +16,15 @@ const {
 const upload = require("../middleware/upload");
 const cloudinary = require("../config/cloudinary");
 const streamifier = require("streamifier");
+const MAIN_ADMIN_BARBER_NAME =
+  process.env.MAIN_ADMIN_BARBER_NAME || "\u05e0\u05d5\u05e8";
+
+function isMainAdminBarberName(name) {
+  return (
+    String(name || "").trim().toLowerCase() ===
+    String(MAIN_ADMIN_BARBER_NAME || "").trim().toLowerCase()
+  );
+}
 
 function getDefaultWeeklyHours() {
   return {
@@ -117,6 +131,22 @@ router.get("/", async (req, res) => {
     if (!all) filter.isActive = true;
     if (activeOnly) filter.isActive = true;
 
+    if (all) {
+      await requireAuth(req, res, async () => {});
+      if (res.headersSent) return;
+
+      if (req.user?.role !== "admin") {
+        return res.status(403).json({ message: "Forbidden" });
+      }
+
+      const isMainAdmin = await getMainAdminStatusForUser(req.user);
+      if (!isMainAdmin) {
+        const barberId = await getAuthorizedBarberId(req);
+        if (!barberId) return res.json([]);
+        filter._id = barberId;
+      }
+    }
+
     const list = await Barber.find(filter)
       .sort({ sortOrder: 1, createdAt: 1 })
       .lean();
@@ -129,10 +159,18 @@ router.get("/", async (req, res) => {
     const userMap = new Map(linkedUsers.map((u) => [String(u.barberId), u]));
 
     const enriched = await Promise.all(
-      list.map(async (barber) => ({
-        ...(await serializeBarber(barber)),
-        linkedUser: userMap.get(String(barber._id)) || null,
-      })),
+      list.map(async (barber) => {
+        const linkedUser = userMap.get(String(barber._id));
+        return {
+          ...(await serializeBarber(barber)),
+          linkedUser: linkedUser
+            ? {
+                ...linkedUser,
+                isMainAdmin: isMainAdminBarberName(barber.name),
+              }
+            : null,
+        };
+      }),
     );
 
     res.json(enriched);
@@ -154,7 +192,12 @@ router.get("/:id", async (req, res) => {
 
     res.json({
       ...(await serializeBarber(barber)),
-      linkedUser: linkedUser || null,
+      linkedUser: linkedUser
+        ? {
+            ...linkedUser,
+            isMainAdmin: isMainAdminBarberName(barber.name),
+          }
+        : null,
     });
   } catch (e) {
     res.status(500).json({ message: e.message });
@@ -165,7 +208,7 @@ router.get("/:id", async (req, res) => {
 router.post(
   "/",
   requireAuth,
-  requireAdmin,
+  requireMainAdmin,
   upload.single("image"),
   async (req, res) => {
     try {
@@ -222,7 +265,7 @@ router.post(
         phone: b.phone || "",
         role: "admin",
         barberId: createdBarber._id,
-        isMainAdmin: !!b.isMainAdmin,
+        isMainAdmin: isMainAdminBarberName(createdBarber.name),
       });
 
       res.json({
@@ -248,7 +291,7 @@ router.post(
 router.patch(
   "/:id",
   requireAuth,
-  requireAdmin,
+  requireMainAdmin,
   upload.single("image"),
   async (req, res) => {
     try {
@@ -315,9 +358,7 @@ router.patch(
           linkedUser.username = b.username;
         if (typeof b.password !== "undefined" && b.password)
           linkedUser.password = b.password;
-        if (typeof b.isMainAdmin !== "undefined") {
-          linkedUser.isMainAdmin = !!b.isMainAdmin;
-        }
+        linkedUser.isMainAdmin = isMainAdminBarberName(barber.name);
 
         linkedUser.role = "admin";
         linkedUser.barberId = barber._id;
@@ -331,7 +372,7 @@ router.patch(
           phone: barber.phone || "",
           role: "admin",
           barberId: barber._id,
-          isMainAdmin: !!b.isMainAdmin,
+          isMainAdmin: isMainAdminBarberName(barber.name),
         });
       }
 
@@ -357,7 +398,7 @@ router.patch(
 );
 
 // ---------- DELETE (admin) ----------
-router.delete("/:id", requireAuth, requireAdmin, async (req, res) => {
+router.delete("/:id", requireAuth, requireMainAdmin, async (req, res) => {
   try {
     const barber = await Barber.findById(req.params.id);
     if (!barber) return res.status(404).json({ message: "Not found" });
@@ -378,3 +419,4 @@ router.delete("/:id", requireAuth, requireAdmin, async (req, res) => {
 });
 
 module.exports = router;
+
