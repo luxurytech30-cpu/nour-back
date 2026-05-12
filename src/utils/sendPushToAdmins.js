@@ -56,13 +56,25 @@ async function sendPushToRelevantAdmins({
       return;
     }
 
-    const devices = await AdminDevice.find({
+    const allDevices = await AdminDevice.find({
       enabled: true,
       userId: { $in: targetUserIds },
     }).lean();
 
+    // Keep only the most recently seen device per user
+    const latestByUser = new Map();
+    for (const d of allDevices) {
+      const uid = String(d.userId);
+      const t = (d.lastSeenAt || d.createdAt || new Date(0)).getTime();
+      const prev = latestByUser.get(uid);
+      if (!prev || t > (prev.lastSeenAt || prev.createdAt || new Date(0)).getTime()) {
+        latestByUser.set(uid, d);
+      }
+    }
+    const devices = Array.from(latestByUser.values());
+
     console.log(
-      "MATCHED DEVICES:",
+      "MATCHED DEVICES (latest per user):",
       devices.map((d) => ({
         _id: String(d._id),
         tokenPreview: d.token ? `${d.token.slice(0, 20)}...` : null,
@@ -76,7 +88,7 @@ async function sendPushToRelevantAdmins({
       })),
     );
 
-    const tokens = [...new Set(devices.map((d) => d.token).filter(Boolean))];
+    const tokens = devices.map((d) => d.token).filter(Boolean);
 
     console.log(
       "TARGET PUSH TOKENS:",
