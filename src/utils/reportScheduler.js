@@ -435,6 +435,7 @@ const Appointment = require("../models/Appointment");
 const ReportDispatchLog = require("../models/ReportDispatchLog");
 const { sendWhatsAppToPhone } = require("./sendMessageWa");
 const Service = require("../models/Service");
+const Barber = require("../models/Barber");
 
 const ADMIN_WHATSAPP_PHONE = process.env.ADMIN_WHATSAPP_PHONE || "0543596761";
 const REPORT_TIMEZONE = "Asia/Jerusalem";
@@ -472,10 +473,30 @@ async function getServicePriceMap() {
   return map;
 }
 
-function getAppointmentServicePrice(appointment, servicePriceMap) {
+async function getBarberServicePriceMap() {
+  const barbers = await Barber.find({}).select("_id barberServices").lean();
+  const map = new Map();
+  for (const barber of barbers) {
+    for (const bs of barber.barberServices || []) {
+      if (!bs.serviceId) continue;
+      const key = `${String(barber._id)}:${String(bs.serviceId)}`;
+      map.set(key, Number(bs.price || 0));
+    }
+  }
+  return map;
+}
+
+function getAppointmentServicePrice(appointment, barberServicePriceMap, servicePriceMap) {
   const snapshotPrice = Number(appointment?.servicePrice || 0);
   if (snapshotPrice > 0) {
     return snapshotPrice;
+  }
+
+  const barberId = appointment?.barberId?._id ?? appointment?.barberId;
+  const serviceId = appointment?.serviceId;
+  if (barberId && serviceId) {
+    const barberPrice = barberServicePriceMap.get(`${String(barberId)}:${String(serviceId)}`);
+    if (barberPrice > 0) return barberPrice;
   }
 
   const serviceName = String(appointment?.service || "")
@@ -538,7 +559,7 @@ async function buildDailyReport(targetDate = new Date()) {
   const from = startOfDay(targetDate);
   const to = endOfDay(targetDate);
 
-  const [appointments, servicePriceMap] = await Promise.all([
+  const [appointments, servicePriceMap, barberServicePriceMap] = await Promise.all([
     Appointment.find({
       startAt: { $gte: from, $lte: to },
     })
@@ -546,6 +567,7 @@ async function buildDailyReport(targetDate = new Date()) {
       .populate("barberId", "name")
       .lean(),
     getServicePriceMap(),
+    getBarberServicePriceMap(),
   ]);
 
   const relevantAppointments = appointments.filter(
@@ -560,7 +582,7 @@ async function buildDailyReport(targetDate = new Date()) {
         ? appt.barberId.name || "ללא ספר"
         : "ללא ספר";
 
-    const price = getAppointmentServicePrice(appt, servicePriceMap);
+    const price = getAppointmentServicePrice(appt, barberServicePriceMap, servicePriceMap);
 
     const existing = barberStatsMap.get(barberName) || {
       customers: 0,
@@ -591,7 +613,7 @@ async function buildMonthlyReport(year, monthIndex) {
   const from = startOfMonth(year, monthIndex);
   const to = endOfMonth(year, monthIndex);
 
-  const [appointments, servicePriceMap] = await Promise.all([
+  const [appointments, servicePriceMap, barberServicePriceMap] = await Promise.all([
     Appointment.find({
       startAt: { $gte: from, $lte: to },
     })
@@ -599,6 +621,7 @@ async function buildMonthlyReport(year, monthIndex) {
       .populate("barberId", "name")
       .lean(),
     getServicePriceMap(),
+    getBarberServicePriceMap(),
   ]);
 
   const relevantAppointments = appointments.filter(
@@ -614,7 +637,7 @@ async function buildMonthlyReport(year, monthIndex) {
         ? appt.barberId.name || "ללא ספר"
         : "ללא ספר";
 
-    const price = getAppointmentServicePrice(appt, servicePriceMap);
+    const price = getAppointmentServicePrice(appt, barberServicePriceMap, servicePriceMap);
 
     barberRevenueMap.set(
       barberName,
@@ -629,7 +652,7 @@ async function buildMonthlyReport(year, monthIndex) {
       .join("\n") || "- אין נתונים";
 
   const totalRevenue = relevantAppointments.reduce(
-    (sum, appt) => sum + getAppointmentServicePrice(appt, servicePriceMap),
+    (sum, appt) => sum + getAppointmentServicePrice(appt, barberServicePriceMap, servicePriceMap),
     0,
   );
 
