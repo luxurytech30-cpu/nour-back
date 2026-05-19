@@ -5,6 +5,7 @@ const { requireAdmin } = require("../middleware/admin");
 const {
   cleanCustomerName,
   normalizeCustomerPhone,
+  toLocalCustomerPhone,
   upsertCustomer,
 } = require("../utils/customerStore");
 const { sendWhatsAppToPhone } = require("../utils/sendMessageWa");
@@ -14,7 +15,7 @@ function serializeCustomer(customer) {
     _id: String(customer._id),
     name: customer.name || "",
     normalizedName: customer.normalizedName || "",
-    phone: customer.phone || "",
+    phone: toLocalCustomerPhone(customer.phone || customer.normalizedPhone),
     normalizedPhone: customer.normalizedPhone || "",
     trusted: Boolean(customer.trusted),
     source: customer.source || "",

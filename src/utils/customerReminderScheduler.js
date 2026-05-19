@@ -10,6 +10,23 @@ const TIMEZONE = "Asia/Jerusalem";
 let reminderJob = null;
 let reminderRunInProgress = false;
 
+function shouldSendCustomerReminder(appointment, now = new Date()) {
+  const startAt = new Date(appointment?.startAt);
+  if (Number.isNaN(startAt.getTime())) return false;
+
+  const reminderDueAt = new Date(startAt.getTime() - REMINDER_WINDOW_MS);
+  const createdAt = appointment?.createdAt
+    ? new Date(appointment.createdAt)
+    : null;
+
+  if (createdAt && createdAt.getTime() > reminderDueAt.getTime()) {
+    return false;
+  }
+
+  const nowTime = new Date(now).getTime();
+  return nowTime >= reminderDueAt.getTime() && nowTime < startAt.getTime();
+}
+
 function formatAppointmentDateTime(startAt) {
   const date = new Date(startAt);
 
@@ -68,7 +85,7 @@ async function sendDueCustomerReminders() {
       startAt: { $gt: now, $lte: reminderUntil },
     })
       .select(
-        "_id barberId startAt customerName phone service bookingCode status customerReminderForStartAt",
+        "_id barberId startAt customerName phone service bookingCode status customerReminderForStartAt createdAt",
       )
       .lean();
 
@@ -79,16 +96,20 @@ async function sendDueCustomerReminders() {
         : null;
 
       if (reminderForStartTime === startTime) continue;
+      if (!shouldSendCustomerReminder(appointment, now)) continue;
 
       const liveAppointment = await Appointment.findOne({
         _id: appointment._id,
         status: { $in: ACTIVE_STATUSES },
         startAt: appointment.startAt,
       })
-        .select("_id barberId startAt customerName phone service bookingCode status")
+        .select(
+          "_id barberId startAt customerName phone service bookingCode status createdAt",
+        )
         .lean();
 
       if (!liveAppointment?.phone) continue;
+      if (!shouldSendCustomerReminder(liveAppointment, now)) continue;
 
       const message = await buildCustomerReminderMessage(liveAppointment);
       await sendWhatsAppToPhone(liveAppointment.phone, message);
@@ -136,6 +157,7 @@ function stopCustomerReminderScheduler() {
 
 module.exports = {
   sendDueCustomerReminders,
+  shouldSendCustomerReminder,
   startCustomerReminderScheduler,
   stopCustomerReminderScheduler,
 };

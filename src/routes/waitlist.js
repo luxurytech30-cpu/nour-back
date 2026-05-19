@@ -385,7 +385,10 @@ const {
   sendWhatsAppToPhone,
   normalizeIsraeliPhone,
 } = require("../utils/sendMessageWa");
-const { normalizeCustomerPhone } = require("../utils/customerStore");
+const {
+  normalizeCustomerPhone,
+  toLocalCustomerPhone,
+} = require("../utils/customerStore");
 const {
   BLOCKING_CUSTOMER_STATUSES,
   buildCustomerFutureAppointmentQuery,
@@ -659,7 +662,7 @@ router.post("/", async (req, res) => {
       return res.status(error.status || 400).json(fail(error.message));
     }
 
-    const cleanPhone = String(phone || "").trim();
+    const cleanPhone = toLocalCustomerPhone(phone);
     const normalizedPhone = normalizeCustomerPhone(cleanPhone);
 
     const existingActiveAppointmentQuery = buildCustomerFutureAppointmentQuery({

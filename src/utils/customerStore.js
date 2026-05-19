@@ -7,6 +7,15 @@ function normalizeCustomerPhone(phone) {
   return normalizeIsraeliPhone(digits);
 }
 
+function toLocalCustomerPhone(phone) {
+  const normalizedPhone = normalizeCustomerPhone(phone);
+  if (/^9725\d{8}$/.test(normalizedPhone)) {
+    return `0${normalizedPhone.slice(3)}`;
+  }
+
+  return String(phone || "").replace(/\D/g, "");
+}
+
 function cleanCustomerName(name) {
   return String(name || "").replace(/\s+/g, " ").trim();
 }
@@ -30,7 +39,7 @@ async function upsertCustomer({
   const normalizedName = normalizeCustomerName(cleanName);
   const update = {
     $set: {
-      phone: String(phone || "").trim() || normalizedPhone,
+      phone: toLocalCustomerPhone(phone) || normalizedPhone,
       source,
     },
     $setOnInsert: {
@@ -58,5 +67,6 @@ module.exports = {
   cleanCustomerName,
   normalizeCustomerName,
   normalizeCustomerPhone,
+  toLocalCustomerPhone,
   upsertCustomer,
 };

@@ -40,7 +40,7 @@ router.post("/send", async (req, res) => {
     if (trustedCustomer) {
       await upsertCustomer({
         name: trustedCustomer.name || name,
-        phone,
+        phone: normalizedPhone,
         trusted: true,
         source: trustedCustomer.source || "manual",
         verifiedAt: new Date(),

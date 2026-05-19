@@ -6,6 +6,13 @@ const {
   buildBarberOverlapQuery,
   buildCustomerFutureAppointmentQuery,
 } = require("../src/utils/appointmentRules");
+const {
+  normalizeCustomerPhone,
+  toLocalCustomerPhone,
+} = require("../src/utils/customerStore");
+const {
+  shouldSendCustomerReminder,
+} = require("../src/utils/customerReminderScheduler");
 const { validateAppointmentAgainstSchedule } = require("../src/utils/schedule");
 
 function run(name, fn) {
@@ -91,6 +98,33 @@ run("buildCustomerFutureAppointmentQuery does not add empty identities", () => {
   });
 
   assert.deepEqual(query.$or, []);
+});
+
+run("customer phone normalization keeps WhatsApp format and local display format", () => {
+  assert.equal(normalizeCustomerPhone("0501000224"), "972501000224");
+  assert.equal(normalizeCustomerPhone("+972 50-100-0224"), "972501000224");
+  assert.equal(toLocalCustomerPhone("972501000224"), "0501000224");
+  assert.equal(toLocalCustomerPhone("+972 50-100-0224"), "0501000224");
+});
+
+run("customer reminder is skipped when appointment was booked less than two hours ahead", () => {
+  const now = new Date("2026-05-19T10:30:00.000Z");
+  const appointment = {
+    startAt: new Date("2026-05-19T11:00:00.000Z"),
+    createdAt: new Date("2026-05-19T10:00:00.000Z"),
+  };
+
+  assert.equal(shouldSendCustomerReminder(appointment, now), false);
+});
+
+run("customer reminder is allowed for appointments that existed two hours before start", () => {
+  const now = new Date("2026-05-19T10:00:00.000Z");
+  const appointment = {
+    startAt: new Date("2026-05-19T12:00:00.000Z"),
+    createdAt: new Date("2026-05-19T09:59:00.000Z"),
+  };
+
+  assert.equal(shouldSendCustomerReminder(appointment, now), true);
 });
 
 run("validateAppointmentAgainstSchedule accepts an appointment inside working hours", () => {

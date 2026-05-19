@@ -18,6 +18,7 @@ const { processWaitlistForBarberDate } = require("../utils/processWaitlist");
 const { sendPushToRelevantAdmins } = require("../utils/sendPushToAdmins");
 const {
   normalizeCustomerPhone,
+  toLocalCustomerPhone,
   upsertCustomer,
 } = require("../utils/customerStore");
 const { resolveBarberServiceSelection } = require("../utils/barberServices");
@@ -729,6 +730,7 @@ router.post("/", optionalAuth, async (req, res) => {
     }
 
     finalNormalizedPhone = normalizeCustomerPhone(finalPhone);
+    finalPhone = toLocalCustomerPhone(finalPhone);
 
     const resolvedService = await resolveAppointmentServicePayload({
       barberId: finalBarberId,
