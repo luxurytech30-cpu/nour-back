@@ -87,7 +87,6 @@ app.use(express.urlencoded({ extended: true }));
 //   }),
 // );
 
-app.get("/health", (req, res) => res.json({ ok: true }));
 
 app.use("/api/auth", authRoutes);
 app.use("/api/products", productRoutes);
