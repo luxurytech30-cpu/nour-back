@@ -433,7 +433,7 @@
 const cron = require("node-cron");
 const Appointment = require("../models/Appointment");
 const ReportDispatchLog = require("../models/ReportDispatchLog");
-const { sendDailyReportTemplate } = require("./sendMessageWa");
+const { sendDailyReportTemplate, sendMonthlyReportTemplate } = require("./sendMessageWa");
 const Service = require("../models/Service");
 const Barber = require("../models/Barber");
 
@@ -604,7 +604,7 @@ async function buildDailyReportData(targetDate = new Date()) {
   return { date, barbers };
 }
 
-async function buildMonthlyReport(year, monthIndex) {
+async function buildMonthlyReportData(year, monthIndex) {
   const from = startOfMonth(year, monthIndex);
   const to = endOfMonth(year, monthIndex);
 
@@ -623,7 +623,6 @@ async function buildMonthlyReport(year, monthIndex) {
     (appt) => appt.status === "booked" || appt.status === "done",
   );
 
-  const total = relevantAppointments.length;
   const barberRevenueMap = new Map();
 
   for (const appt of relevantAppointments) {
@@ -633,40 +632,25 @@ async function buildMonthlyReport(year, monthIndex) {
         : "ללא ספר";
 
     const price = getAppointmentServicePrice(appt, barberServicePriceMap, servicePriceMap);
-
-    barberRevenueMap.set(
-      barberName,
-      (barberRevenueMap.get(barberName) || 0) + price,
-    );
+    barberRevenueMap.set(barberName, (barberRevenueMap.get(barberName) || 0) + price);
   }
-
-  const barberRevenueText =
-    Array.from(barberRevenueMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([name, total]) => `- ${name}: ₪${total}`)
-      .join("\n") || "- אין נתונים";
 
   const totalRevenue = relevantAppointments.reduce(
     (sum, appt) => sum + getAppointmentServicePrice(appt, barberServicePriceMap, servicePriceMap),
     0,
   );
 
-  const monthLabel = new Intl.DateTimeFormat("he-IL", {
+  const month = new Intl.DateTimeFormat("he-IL", {
     month: "long",
     year: "numeric",
   }).format(from);
 
-  return `דוח חודשי 📊
-חודש: ${monthLabel}
-
-סיכום תורים:
-סה"כ תורים: ${total}
-
-סיכום כספי:
- סה"כ: ₪${totalRevenue}
-
-הכנסה לפי ספר:
-${barberRevenueText}`;
+  return {
+    month,
+    totalRevenue,
+    norRevenue: barberRevenueMap.get("נור") || 0,
+    tarakRevenue: barberRevenueMap.get("טארק") || 0,
+  };
 }
 
 async function sendDailyReport(targetDate = new Date()) {
@@ -684,20 +668,20 @@ async function sendDailyReport(targetDate = new Date()) {
   console.log(`[REPORT] daily sent: ${key}`);
 }
 
-// async function sendMonthlyReport(year, monthIndex) {
-//   const key = `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
-//
-//   if (await alreadySent("monthly", key)) {
-//     console.log(`[REPORT] monthly already sent: ${key}`);
-//     return;
-//   }
-//
-//   const message = await buildMonthlyReport(year, monthIndex);
-//   await sendWhatsAppToPhone(ADMIN_WHATSAPP_PHONE, message);
-//   await markSent("monthly", key, { year, month: monthIndex + 1 });
-//
-//   console.log(`[REPORT] monthly sent: ${key}`);
-// }
+async function sendMonthlyReport(year, monthIndex) {
+  const key = `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
+
+  if (await alreadySent("monthly", key)) {
+    console.log(`[REPORT] monthly already sent: ${key}`);
+    return;
+  }
+
+  const reportData = await buildMonthlyReportData(year, monthIndex);
+  await sendMonthlyReportTemplate(ADMIN_WHATSAPP_PHONE, reportData);
+  await markSent("monthly", key, { year, month: monthIndex + 1 });
+
+  console.log(`[REPORT] monthly sent: ${key}`);
+}
 
 function isLastDayOfMonth(date = new Date()) {
   const tomorrow = new Date(date);
@@ -770,13 +754,13 @@ async function runMissedReportsCatchup() {
       await sendDailyReport(new Date(`${todayKey}T12:00:00`));
     }
 
-    // const monthInfo = getCurrentMonthKeyInJerusalem();
-    // const now = getJerusalemNowParts();
-    // const todayForMonthCheck = new Date(monthInfo.year, monthInfo.monthIndex, now.day, 12, 0, 0, 0);
-    // if (isLastDayOfMonth(todayForMonthCheck) && hasReachedMonthlySendTime() && !(await alreadySent("monthly", monthInfo.key))) {
-    //   console.log(`[REPORT] catch-up monthly send for ${monthInfo.key}`);
-    //   await sendMonthlyReport(monthInfo.year, monthInfo.monthIndex);
-    // }
+    const monthInfo = getCurrentMonthKeyInJerusalem();
+    const now = getJerusalemNowParts();
+    const todayForMonthCheck = new Date(monthInfo.year, monthInfo.monthIndex, now.day, 12, 0, 0, 0);
+    if (isLastDayOfMonth(todayForMonthCheck) && hasReachedMonthlySendTime() && !(await alreadySent("monthly", monthInfo.key))) {
+      console.log(`[REPORT] catch-up monthly send for ${monthInfo.key}`);
+      await sendMonthlyReport(monthInfo.year, monthInfo.monthIndex);
+    }
   } catch (err) {
     console.error("runMissedReportsCatchup error:", err.message);
   }
@@ -814,19 +798,19 @@ async function startReportScheduler() {
     { timezone: REPORT_TIMEZONE },
   );
 
-  // monthlyJob = cron.schedule(
-  //   "10 21 * * *",
-  //   async () => {
-  //     try {
-  //       const now = new Date();
-  //       if (!isLastDayOfMonth(now)) return;
-  //       await sendMonthlyReport(now.getFullYear(), now.getMonth());
-  //     } catch (err) {
-  //       console.error("Monthly report error:", err.message);
-  //     }
-  //   },
-  //   { timezone: REPORT_TIMEZONE },
-  // );
+  monthlyJob = cron.schedule(
+    "10 21 * * *",
+    async () => {
+      try {
+        const now = new Date();
+        if (!isLastDayOfMonth(now)) return;
+        await sendMonthlyReport(now.getFullYear(), now.getMonth());
+      } catch (err) {
+        console.error("Monthly report error:", err.message);
+      }
+    },
+    { timezone: REPORT_TIMEZONE },
+  );
 }
 
 function stopReportScheduler() {
@@ -846,7 +830,7 @@ function stopReportScheduler() {
 module.exports = {
   startReportScheduler,
   sendDailyReport,
-  // sendMonthlyReport,
+  sendMonthlyReport,
   stopReportScheduler,
   getReportSchedulerStatus,
 };

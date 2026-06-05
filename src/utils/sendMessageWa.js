@@ -128,6 +128,33 @@ async function sendAppointmentCancelTemplate(
   ]);
 }
 
+async function sendReminderTemplate(
+  phone,
+  { customerName, barberName, service, date, time },
+) {
+  return sendMetaTemplate(phone, "reminder", [
+    customerName,
+    barberName,
+    service,
+    date,
+    time,
+  ]);
+}
+
+// month: Hebrew month label e.g. "מרץ 2026"
+// totalRevenue, norRevenue, tarakRevenue: strings or numbers
+async function sendMonthlyReportTemplate(
+  phone,
+  { month, totalRevenue, norRevenue, tarakRevenue },
+) {
+  return sendMetaTemplate(phone, "month_rep", [
+    month,
+    String(totalRevenue),
+    String(norRevenue),
+    String(tarakRevenue),
+  ]);
+}
+
 // barbers: [{ name, count, revenue }, ...]
 async function sendDailyReportTemplate(phone, { date, barbers }) {
   if (!META_WA_TOKEN || !META_WA_PHONE_NUMBER_ID) {
@@ -179,5 +206,7 @@ module.exports = {
   sendAppointmentSuccessTemplate,
   sendAppointmentEditTemplate,
   sendAppointmentCancelTemplate,
+  sendReminderTemplate,
+  sendMonthlyReportTemplate,
   sendDailyReportTemplate,
 };

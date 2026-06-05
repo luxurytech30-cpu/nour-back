@@ -1,7 +1,7 @@
 const cron = require("node-cron");
 const Appointment = require("../models/Appointment");
 const Barber = require("../models/Barber");
-const { sendWhatsAppToPhone } = require("./sendMessageWa");
+const { sendReminderTemplate } = require("./sendMessageWa");
 
 const REMINDER_WINDOW_MS = 2 * 60 * 60 * 1000;
 const ACTIVE_STATUSES = ["booked"];
@@ -27,31 +27,38 @@ function shouldSendCustomerReminder(appointment, now = new Date()) {
   return nowTime >= reminderDueAt.getTime() && nowTime < startAt.getTime();
 }
 
-function formatAppointmentDateTime(startAt) {
+function formatReminderDateTime(startAt) {
   const date = new Date(startAt);
 
-  return {
-    date: new Intl.DateTimeFormat("he-IL", {
-      timeZone: TIMEZONE,
-      weekday: "long",
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-    }).format(date),
-    time: new Intl.DateTimeFormat("he-IL", {
-      timeZone: TIMEZONE,
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).format(date),
-  };
+  const dayOfWeek = new Intl.DateTimeFormat("he-IL", {
+    timeZone: TIMEZONE,
+    weekday: "long",
+  }).format(date);
+
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+
+  const get = (type) => parts.find((p) => p.type === type)?.value || "";
+  const formattedDate = `${dayOfWeek}, ${get("day")}.${get("month")}.${get("year")}`;
+
+  const time = new Intl.DateTimeFormat("he-IL", {
+    timeZone: TIMEZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+
+  return { date: formattedDate, time };
 }
 
-async function buildCustomerReminderMessage(appointment) {
-  const { date, time } = formatAppointmentDateTime(appointment.startAt);
+async function buildReminderParams(appointment) {
+  const { date, time } = formatReminderDateTime(appointment.startAt);
   const customerName = appointment.customerName || "לקוח";
   const service = appointment.service || "-";
-  const bookingCode = appointment.bookingCode || "-";
 
   let barberName = "-";
   if (appointment.barberId) {
@@ -61,14 +68,7 @@ async function buildCustomerReminderMessage(appointment) {
     barberName = barber?.name || "-";
   }
 
-  return `היי ${customerName},
-תזכורת: התור שלך בעוד שעתיים.
-
-ספר: ${barberName}
-שירות: ${service}
-תאריך: ${date}
-שעה: ${time}
-קוד הזמנה: ${bookingCode}`;
+  return { customerName, barberName, service, date, time };
 }
 
 async function sendDueCustomerReminders() {
@@ -111,8 +111,8 @@ async function sendDueCustomerReminders() {
       if (!liveAppointment?.phone) continue;
       if (!shouldSendCustomerReminder(liveAppointment, now)) continue;
 
-      const message = await buildCustomerReminderMessage(liveAppointment);
-      await sendWhatsAppToPhone(liveAppointment.phone, message);
+      const params = await buildReminderParams(liveAppointment);
+      await sendReminderTemplate(liveAppointment.phone, params);
 
       await Appointment.updateOne(
         {
