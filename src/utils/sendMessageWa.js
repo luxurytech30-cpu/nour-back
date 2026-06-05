@@ -1,8 +1,28 @@
 const axios = require("axios");
 
-const GREEN_API_URL = process.env.GREEN_API_URL || "https://api.green-api.com";
-const GREEN_ID_INSTANCE = process.env.GREEN_ID_INSTANCE;
-const GREEN_API_TOKEN_INSTANCE = process.env.GREEN_API_TOKEN_INSTANCE;
+// ── Green API (disabled) ──────────────────────────────────────────────────────
+// const GREEN_API_URL = process.env.GREEN_API_URL || "https://api.green-api.com";
+// const GREEN_ID_INSTANCE = process.env.GREEN_ID_INSTANCE;
+// const GREEN_API_TOKEN_INSTANCE = process.env.GREEN_API_TOKEN_INSTANCE;
+//
+// async function sendWhatsAppMessage(chatId, message) {
+//   if (!GREEN_ID_INSTANCE || !GREEN_API_TOKEN_INSTANCE) {
+//     throw new Error("Missing Green API credentials");
+//   }
+//   const url = `${GREEN_API_URL}/waInstance${GREEN_ID_INSTANCE}/sendMessage/${GREEN_API_TOKEN_INSTANCE}`;
+//   const { data } = await axios.post(url, { chatId, message });
+//   return data;
+// }
+//
+// async function sendWhatsAppToPhone(phone, message) {
+//   const chatId = toChatId(phone);
+//   if (!chatId) throw new Error("Invalid phone for WhatsApp");
+//   return sendWhatsAppMessage(chatId, message);
+// }
+// ─────────────────────────────────────────────────────────────────────────────
+
+const META_WA_TOKEN = process.env.META_WA_TOKEN;
+const META_WA_PHONE_NUMBER_ID = process.env.META_WA_PHONE_NUMBER_ID;
 
 function normalizeIsraeliPhone(phone) {
   const digits = String(phone || "").replace(/\D/g, "");
@@ -20,25 +40,135 @@ function toChatId(phone) {
   return `${normalized}@c.us`;
 }
 
-async function sendWhatsAppMessage(chatId, message) {
-  if (!GREEN_ID_INSTANCE || !GREEN_API_TOKEN_INSTANCE) {
-    throw new Error("Missing Green API credentials");
+// Stubs so existing imports don't break at runtime
+async function sendWhatsAppMessage(_chatId, _message) {
+  console.log("sendWhatsAppMessage: Green API disabled");
+}
+
+async function sendWhatsAppToPhone(_phone, _message) {
+  console.log("sendWhatsAppToPhone: Green API disabled");
+}
+
+// ── Meta WhatsApp Business API ────────────────────────────────────────────────
+
+async function sendMetaTemplate(phone, templateName, parameters) {
+  if (!META_WA_TOKEN || !META_WA_PHONE_NUMBER_ID) {
+    throw new Error("Missing Meta WhatsApp credentials");
   }
 
-  const url = `${GREEN_API_URL}/waInstance${GREEN_ID_INSTANCE}/sendMessage/${GREEN_API_TOKEN_INSTANCE}`;
+  const to = normalizeIsraeliPhone(phone);
+  if (!to) throw new Error("Invalid phone for WhatsApp");
 
-  const { data } = await axios.post(url, {
-    chatId,
-    message,
-  });
+  const url = `https://graph.facebook.com/v23.0/${META_WA_PHONE_NUMBER_ID}/messages`;
+
+  const { data } = await axios.post(
+    url,
+    {
+      messaging_product: "whatsapp",
+      to,
+      type: "template",
+      template: {
+        name: templateName,
+        language: { code: "he" },
+        components: [
+          {
+            type: "body",
+            parameters: parameters.map((text) => ({ type: "text", text })),
+          },
+        ],
+      },
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${META_WA_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+    },
+  );
 
   return data;
 }
 
-async function sendWhatsAppToPhone(phone, message) {
-  const chatId = toChatId(phone);
-  if (!chatId) throw new Error("Invalid phone for WhatsApp");
-  return sendWhatsAppMessage(chatId, message);
+async function sendAppointmentSuccessTemplate(
+  phone,
+  { customerName, barberName, service, date, time },
+) {
+  return sendMetaTemplate(phone, "success", [
+    customerName,
+    barberName,
+    service,
+    date,
+    time,
+  ]);
+}
+
+async function sendAppointmentEditTemplate(
+  phone,
+  { customerName, barberName, service, date, time },
+) {
+  return sendMetaTemplate(phone, "edit", [
+    customerName,
+    barberName,
+    service,
+    date,
+    time,
+  ]);
+}
+
+async function sendAppointmentCancelTemplate(
+  phone,
+  { customerName, barberName, service, date, time },
+) {
+  return sendMetaTemplate(phone, "cancel", [
+    customerName,
+    barberName,
+    service,
+    date,
+    time,
+  ]);
+}
+
+// barbers: [{ name, count, revenue }, ...]
+async function sendDailyReportTemplate(phone, { date, barbers }) {
+  if (!META_WA_TOKEN || !META_WA_PHONE_NUMBER_ID) {
+    throw new Error("Missing Meta WhatsApp credentials");
+  }
+
+  const to = normalizeIsraeliPhone(phone);
+  if (!to) throw new Error("Invalid phone for WhatsApp");
+
+  const url = `https://graph.facebook.com/v23.0/${META_WA_PHONE_NUMBER_ID}/messages`;
+
+  const parameters = [
+    { type: "text", text: date },
+    ...barbers.flatMap((b) => [
+      { type: "text", text: b.name },
+      { type: "text", text: String(b.count) },
+      { type: "text", text: String(b.revenue) },
+    ]),
+  ];
+
+  const { data } = await axios.post(
+    url,
+    {
+      messaging_product: "whatsapp",
+      to,
+      type: "template",
+      template: {
+        name: "month_report",
+        language: { code: "en" },
+        components: [{ type: "body", parameters }],
+      },
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${META_WA_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+    },
+  );
+
+  return data;
 }
 
 module.exports = {
@@ -46,4 +176,8 @@ module.exports = {
   sendWhatsAppToPhone,
   normalizeIsraeliPhone,
   toChatId,
+  sendAppointmentSuccessTemplate,
+  sendAppointmentEditTemplate,
+  sendAppointmentCancelTemplate,
+  sendDailyReportTemplate,
 };

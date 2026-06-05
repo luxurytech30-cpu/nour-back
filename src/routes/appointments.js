@@ -13,6 +13,9 @@ const { validateAppointmentAgainstSchedule } = require("../utils/schedule");
 const {
   sendWhatsAppToPhone,
   normalizeIsraeliPhone,
+  sendAppointmentSuccessTemplate,
+  sendAppointmentEditTemplate,
+  sendAppointmentCancelTemplate,
 } = require("../utils/sendMessageWa");
 const { processWaitlistForBarberDate } = require("../utils/processWaitlist");
 const { sendPushToRelevantAdmins } = require("../utils/sendPushToAdmins");
@@ -413,7 +416,14 @@ async function notifyAppointmentCreated(appointment) {
     });
 
     if (customerPhone) {
-      await sendWhatsAppToPhone(customerPhone, customerMessage);
+      // await sendWhatsAppToPhone(customerPhone, customerMessage);
+      await sendAppointmentSuccessTemplate(customerPhone, {
+        customerName,
+        barberName,
+        service,
+        date,
+        time,
+      });
     }
   } catch (err) {
     console.error("notifyAppointmentCreated error:", err.message);
@@ -472,7 +482,14 @@ async function notifyAppointmentUpdated(appointment) {
     });
 
     if (customerPhone) {
-      await sendWhatsAppToPhone(customerPhone, customerMessage);
+      // await sendWhatsAppToPhone(customerPhone, customerMessage);
+      await sendAppointmentEditTemplate(customerPhone, {
+        customerName,
+        barberName,
+        service,
+        date,
+        time,
+      });
     }
   } catch (err) {
     console.error("notifyAppointmentUpdated error:", err.message);
@@ -530,7 +547,14 @@ async function notifyAppointmentCancelled(appointment) {
     });
 
     if (customerPhone) {
-      await sendWhatsAppToPhone(customerPhone, customerMessage);
+      // await sendWhatsAppToPhone(customerPhone, customerMessage);
+      await sendAppointmentCancelTemplate(customerPhone, {
+        customerName,
+        barberName,
+        service,
+        date,
+        time,
+      });
     }
   } catch (err) {
     console.error("notifyAppointmentCancelled error:", err.message);

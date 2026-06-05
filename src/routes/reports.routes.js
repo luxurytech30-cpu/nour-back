@@ -4,7 +4,7 @@ const {
   stopReportScheduler,
   startReportScheduler,
   sendDailyReport,
-  sendMonthlyReport,
+  // sendMonthlyReport,
   getReportSchedulerStatus,
 } = require("../utils/reportScheduler");
 
@@ -37,15 +37,15 @@ router.get("/daily", async (req, res) => {
   }
 });
 
-router.get("/monthly", async (req, res) => {
-  try {
-    const now = new Date();
-    await sendMonthlyReport(now.getFullYear(), now.getMonth());
-    res.json({ ok: true, message: "Monthly report sent" });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: err.message });
-  }
-});
+// router.get("/monthly", async (req, res) => {
+//   try {
+//     const now = new Date();
+//     await sendMonthlyReport(now.getFullYear(), now.getMonth());
+//     res.json({ ok: true, message: "Monthly report sent" });
+//   } catch (err) {
+//     console.error(err);
+//     res.status(500).json({ message: err.message });
+//   }
+// });
 
 module.exports = router;
