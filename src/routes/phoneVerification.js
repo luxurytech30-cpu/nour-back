@@ -1,7 +1,7 @@
 const router = require("express").Router();
 const VerificationCode = require("../models/VerificationCode.js");
 const Customer = require("../models/Customer.js");
-const { sendWhatsAppToPhone } = require("../utils/sendMessageWa.js");
+const { sendVerifyTemplate } = require("../utils/sendMessageWa.js");
 const {
   normalizeCustomerPhone,
   upsertCustomer,
@@ -66,10 +66,10 @@ router.post("/send", async (req, res) => {
       isUsed: false,
     });
 
-    const sendResult = await sendWhatsAppToPhone(
-      normalizedPhone,
-      `שלום ${String(name).trim()}, קוד האימות שלך הוא: ${code}\nהקוד תקף ל-10 דקות.`,
-    );
+    const sendResult = await sendVerifyTemplate(normalizedPhone, {
+      name: String(name).trim(),
+      code,
+    });
 
     console.log("OTP WhatsApp send result:", sendResult);
 

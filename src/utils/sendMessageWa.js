@@ -128,6 +128,10 @@ async function sendAppointmentCancelTemplate(
   ]);
 }
 
+async function sendVerifyTemplate(phone, { name, code }) {
+  return sendMetaTemplate(phone, "verify", [name, String(code)]);
+}
+
 async function sendReminderTemplate(
   phone,
   { customerName, barberName, service, date, time },
@@ -206,6 +210,7 @@ module.exports = {
   sendAppointmentSuccessTemplate,
   sendAppointmentEditTemplate,
   sendAppointmentCancelTemplate,
+  sendVerifyTemplate,
   sendReminderTemplate,
   sendMonthlyReportTemplate,
   sendDailyReportTemplate,
