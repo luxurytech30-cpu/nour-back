@@ -66,10 +66,7 @@ router.post("/send", async (req, res) => {
       isUsed: false,
     });
 
-    const sendResult = await sendVerifyTemplate(normalizedPhone, {
-      name: String(name).trim(),
-      code,
-    });
+    const sendResult = await sendVerifyTemplate(normalizedPhone, { code });
 
     console.log("OTP WhatsApp send result:", sendResult);
 

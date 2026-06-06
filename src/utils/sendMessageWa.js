@@ -128,8 +128,8 @@ async function sendAppointmentCancelTemplate(
   ]);
 }
 
-async function sendVerifyTemplate(phone, { name, code }) {
-  return sendMetaTemplate(phone, "verify", [name, String(code)]);
+async function sendVerifyTemplate(phone, { code }) {
+  return sendMetaTemplate(phone, "verify", [String(code)]);
 }
 
 async function sendReminderTemplate(
