@@ -61,32 +61,38 @@ async function sendMetaTemplate(phone, templateName, parameters) {
 
   const url = `https://graph.facebook.com/v23.0/${META_WA_PHONE_NUMBER_ID}/messages`;
 
-  const { data } = await axios.post(
-    url,
-    {
-      messaging_product: "whatsapp",
-      to,
-      type: "template",
-      template: {
-        name: templateName,
-        language: { code: "he" },
-        components: [
-          {
-            type: "body",
-            parameters: parameters.map((text) => ({ type: "text", text })),
-          },
-        ],
-      },
+  const body = {
+    messaging_product: "whatsapp",
+    to,
+    type: "template",
+    template: {
+      name: templateName,
+      language: { code: "he" },
+      components: [
+        {
+          type: "body",
+          parameters: parameters.map((text) => ({ type: "text", text })),
+        },
+      ],
     },
-    {
+  };
+
+  try {
+    const { data } = await axios.post(url, body, {
       headers: {
         Authorization: `Bearer ${META_WA_TOKEN}`,
         "Content-Type": "application/json",
       },
-    },
-  );
-
-  return data;
+    });
+    return data;
+  } catch (err) {
+    const metaError = err?.response?.data?.error;
+    const message = metaError
+      ? `Meta API error ${metaError.code}: ${metaError.message} (${metaError.error_data?.details || ""})`
+      : err.message;
+    console.error("[Meta WA] sendMetaTemplate failed:", JSON.stringify(err?.response?.data || err.message));
+    throw new Error(message);
+  }
 }
 
 async function sendAppointmentSuccessTemplate(
@@ -129,7 +135,54 @@ async function sendAppointmentCancelTemplate(
 }
 
 async function sendVerifyTemplate(phone, { code }) {
-  return sendMetaTemplate(phone, "verify", [String(code)]);
+  if (!META_WA_TOKEN || !META_WA_PHONE_NUMBER_ID) {
+    throw new Error("Missing Meta WhatsApp credentials");
+  }
+
+  const to = normalizeIsraeliPhone(phone);
+  if (!to) throw new Error("Invalid phone for WhatsApp");
+
+  const codeStr = String(code);
+  const url = `https://graph.facebook.com/v23.0/${META_WA_PHONE_NUMBER_ID}/messages`;
+
+  const body = {
+    messaging_product: "whatsapp",
+    to,
+    type: "template",
+    template: {
+      name: "verify",
+      language: { code: "he" },
+      components: [
+        {
+          type: "body",
+          parameters: [{ type: "text", text: codeStr }],
+        },
+        {
+          type: "button",
+          sub_type: "url",
+          index: "0",
+          parameters: [{ type: "text", text: codeStr }],
+        },
+      ],
+    },
+  };
+
+  try {
+    const { data } = await axios.post(url, body, {
+      headers: {
+        Authorization: `Bearer ${META_WA_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+    });
+    return data;
+  } catch (err) {
+    const metaError = err?.response?.data?.error;
+    const message = metaError
+      ? `Meta API error ${metaError.code}: ${metaError.message} (${metaError.error_data?.details || ""})`
+      : err.message;
+    console.error("[Meta WA] sendVerifyTemplate failed:", JSON.stringify(err?.response?.data || err.message));
+    throw new Error(message);
+  }
 }
 
 async function sendReminderTemplate(

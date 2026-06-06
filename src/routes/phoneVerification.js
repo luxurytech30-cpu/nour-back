@@ -72,7 +72,7 @@ router.post("/send", async (req, res) => {
 
     return res.json({ success: true, message: "Code sent" });
   } catch (e) {
-    console.error("SEND OTP ERROR:", e);
+    console.error("SEND OTP ERROR:", e.message);
     return res.status(500).json({ message: e.message });
   }
 });
