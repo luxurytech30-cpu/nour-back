@@ -7,6 +7,13 @@ function dateToMin(d) {
   return d.getHours() * 60 + d.getMinutes();
 }
 
+function dateToLocalDateString(d) {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function rangesToMinutes(ranges) {
   const out = [];
   for (const r of ranges || []) {
@@ -51,15 +58,21 @@ function overlapsAnyRange(startMin, endMin, ranges) {
 }
 
 function validateAppointmentAgainstSchedule(barber, startAt, endAt) {
-  const dateStr = new Date(startAt).toISOString().slice(0, 10);
+  const start = new Date(startAt);
+  const end = new Date(endAt);
+  const dateStr = dateToLocalDateString(start);
   const schedule = getDaySchedule(barber, dateStr);
 
   if (schedule.isClosed) {
     return { ok: false, message: "This day is closed" };
   }
 
-  const startMin = dateToMin(new Date(startAt));
-  const endMin = dateToMin(new Date(endAt));
+  if (dateToLocalDateString(end) !== dateStr) {
+    return { ok: false, message: "Appointment must start and end on the same day" };
+  }
+
+  const startMin = dateToMin(start);
+  const endMin = dateToMin(end);
 
   if (!(startMin < endMin)) {
     return { ok: false, message: "Invalid time range" };

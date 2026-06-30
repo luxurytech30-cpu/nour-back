@@ -249,6 +249,7 @@ async function sendDailyReportTemplate(phone, { date, barbers }) {
         Authorization: `Bearer ${META_WA_TOKEN}`,
         "Content-Type": "application/json",
       },
+      timeout: 15000,
     },
   );
 

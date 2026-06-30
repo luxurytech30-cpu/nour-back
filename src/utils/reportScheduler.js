@@ -559,13 +559,14 @@ async function buildDailyReportData(targetDate = new Date()) {
   const from = startOfDay(targetDate);
   const to = endOfDay(targetDate);
 
-  const [appointments, servicePriceMap, barberServicePriceMap] = await Promise.all([
+  const [appointments, activeBarbers, servicePriceMap, barberServicePriceMap] = await Promise.all([
     Appointment.find({
       startAt: { $gte: from, $lte: to },
     })
       .sort({ startAt: 1 })
       .populate("barberId", "name")
       .lean(),
+    Barber.find({ isActive: true }).select("name").sort({ createdAt: 1, _id: 1 }).lean(),
     getServicePriceMap(),
     getBarberServicePriceMap(),
   ]);
@@ -575,6 +576,12 @@ async function buildDailyReportData(targetDate = new Date()) {
   );
 
   const barberStatsMap = new Map();
+
+  // WhatsApp templates have a fixed number of parameters. Include every active
+  // barber even on a zero-appointment day so the payload shape stays stable.
+  for (const barber of activeBarbers) {
+    barberStatsMap.set(barber.name || "ללא ספר", { count: 0, revenue: 0 });
+  }
 
   for (const appt of relevantAppointments) {
     const barberName =
@@ -654,7 +661,7 @@ async function buildMonthlyReportData(year, monthIndex) {
 }
 
 async function sendDailyReport(targetDate = new Date()) {
-  const key = targetDate.toISOString().slice(0, 10);
+  const key = getDateKeyInJerusalem(targetDate);
 
   if (await alreadySent("daily", key)) {
     console.log(`[REPORT] daily already sent: ${key}`);
@@ -732,8 +739,22 @@ function hasReachedMonthlySendTime() {
 }
 
 function getTodayKeyInJerusalem() {
-  const now = getJerusalemNowParts();
-  return `${now.year}-${String(now.month).padStart(2, "0")}-${String(now.day).padStart(2, "0")}`;
+  return getDateKeyInJerusalem(new Date());
+}
+
+function getDateKeyInJerusalem(date) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: REPORT_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(date));
+}
+
+function shiftDateKey(dateKey, days) {
+  const date = new Date(`${dateKey}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 }
 
 function getCurrentMonthKeyInJerusalem() {
@@ -748,6 +769,14 @@ function getCurrentMonthKeyInJerusalem() {
 async function runMissedReportsCatchup() {
   try {
     const todayKey = getTodayKeyInJerusalem();
+    const yesterdayKey = shiftDateKey(todayKey, -1);
+
+    // If the server was offline after the send time, deliver that day's report
+    // as soon as it is available again the following day.
+    if (!(await alreadySent("daily", yesterdayKey))) {
+      console.log(`[REPORT] catch-up daily send for ${yesterdayKey}`);
+      await sendDailyReport(new Date(`${yesterdayKey}T12:00:00`));
+    }
 
     if (hasReachedDailySendTime() && !(await alreadySent("daily", todayKey))) {
       console.log(`[REPORT] catch-up daily send for ${todayKey}`);
@@ -768,21 +797,34 @@ async function runMissedReportsCatchup() {
 
 let dailyJob = null;
 let monthlyJob = null;
+let retryJob = null;
+let catchupRunning = false;
+
+async function safelyRunMissedReportsCatchup() {
+  if (catchupRunning) return;
+  catchupRunning = true;
+  try {
+    await runMissedReportsCatchup();
+  } finally {
+    catchupRunning = false;
+  }
+}
 
 function getReportSchedulerStatus() {
   return {
     dailyRunning: !!dailyJob,
     monthlyRunning: !!monthlyJob,
+    retryRunning: !!retryJob,
   };
 }
 
 async function startReportScheduler() {
-  if (dailyJob || monthlyJob) {
+  if (dailyJob || monthlyJob || retryJob) {
     console.log("ℹ️ report scheduler already running");
     return;
   }
 
-  await runMissedReportsCatchup();
+  await safelyRunMissedReportsCatchup();
 
   console.log("✅ report scheduler started");
 
@@ -790,10 +832,22 @@ async function startReportScheduler() {
     "0 21 * * *",
     async () => {
       try {
-        await sendDailyReport(new Date());
+        await safelyRunMissedReportsCatchup();
       } catch (err) {
         console.error("Daily report error:", err.message);
       }
+    },
+    { timezone: REPORT_TIMEZONE },
+  );
+
+  // Retry missed/failed dispatches throughout the day. The dispatch log keeps
+  // successful reports idempotent, so this only sends when a report is absent.
+  retryJob = cron.schedule(
+    "*/10 * * * *",
+    () => {
+      safelyRunMissedReportsCatchup().catch((err) =>
+        console.error("Report retry error:", err.message),
+      );
     },
     { timezone: REPORT_TIMEZONE },
   );
@@ -822,6 +876,11 @@ function stopReportScheduler() {
   if (monthlyJob) {
     monthlyJob.stop();
     monthlyJob = null;
+  }
+
+  if (retryJob) {
+    retryJob.stop();
+    retryJob = null;
   }
 
   console.log("🛑 report scheduler stopped");

@@ -166,6 +166,29 @@ run("validateAppointmentAgainstSchedule blocks a closed override date", () => {
   assert.equal(result.message, "This day is closed");
 });
 
+run("validateAppointmentAgainstSchedule uses one local calendar date for overrides and times", () => {
+  const barber = {
+    weeklyHours: {},
+    weeklyBreaks: {},
+    overrides: [
+      {
+        date: "2026-04-24",
+        isClosed: false,
+        hours: [{ start: "00:00", end: "02:00" }],
+        breaks: [{ start: "00:30", end: "01:00" }],
+      },
+    ],
+  };
+
+  const result = validateAppointmentAgainstSchedule(
+    barber,
+    localDate(2026, 3, 24, 1, 0),
+    localDate(2026, 3, 24, 1, 30),
+  );
+
+  assert.deepEqual(result, { ok: true });
+});
+
 if (process.exitCode) {
   process.exit(process.exitCode);
 }
