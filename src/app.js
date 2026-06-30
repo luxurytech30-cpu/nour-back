@@ -19,6 +19,7 @@ const reportsRoutes = require("./routes/reports.routes");
 const adminDeviceRoutes = require("./routes/adminDevices");
 const galleryRoutes = require("./routes/gallary");
 const customerRoutes = require("./routes/customers.routes");
+const { broadcastAdminChange } = require("./utils/realtime");
 
 const app = express();
 
@@ -60,6 +61,33 @@ app.use(cors());
 
 app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: true }));
+
+const realtimeResourcesByRoute = [
+  ["/api/appointments", ["appointments"]],
+  ["/api/barbers-schedule", ["schedule", "appointments"]],
+  ["/api/barbers", ["barbers", "schedule", "appointments"]],
+  ["/api/services", ["services", "barbers", "appointments"]],
+  ["/api/gallery", ["gallery"]],
+  ["/api/customers", ["customers"]],
+  ["/api/waitlist", ["appointments"]],
+];
+
+app.use((req, res, next) => {
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    return next();
+  }
+
+  res.on("finish", () => {
+    if (res.statusCode < 200 || res.statusCode >= 300) return;
+
+    const match = realtimeResourcesByRoute.find(([route]) =>
+      req.path.startsWith(route),
+    );
+    if (match) broadcastAdminChange(match[1]);
+  });
+
+  return next();
+});
 
 // app.use(
 //   session({
