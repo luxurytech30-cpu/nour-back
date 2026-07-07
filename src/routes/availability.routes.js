@@ -52,16 +52,19 @@ function subtractRanges(base, blocks) {
 
 function makeSlots(openRanges, slotMinutes) {
   const slots = [];
+  const step = Number(slotMinutes || 30);
+
+  if (!Number.isFinite(step) || step <= 0) return slots;
 
   for (const [s, e] of openRanges) {
     let t = s;
 
-    while (t + slotMinutes <= e) {
+    while (t + step <= e) {
       slots.push({
         start: minToTime(t),
-        end: minToTime(t + slotMinutes),
+        end: minToTime(t + step),
       });
-      t += slotMinutes;
+      t += step;
     }
   }
 
@@ -102,16 +105,15 @@ function getBarberHoursForDate(barber, date) {
 }
 
 async function buildBarberAvailability(barber, date, serviceId = null) {
-  let slotMinutes = Number(barber.slotMinutes || 30);
+  const slotMinutes = Number(barber.slotMinutes || 30);
 
   if (serviceId) {
     try {
-      const selectedService = await resolveBarberServiceSelection({
+      await resolveBarberServiceSelection({
         barberId: barber._id,
         serviceId,
         barber,
       });
-      slotMinutes = Number(selectedService.durationMin || slotMinutes);
     } catch (error) {
       return {
         barberId: String(barber._id),
@@ -261,5 +263,10 @@ router.get("/:barberId", async (req, res) => {
     res.status(500).json(fail(e.message));
   }
 });
+
+router._private = {
+  makeSlots,
+  subtractRanges,
+};
 
 module.exports = router;

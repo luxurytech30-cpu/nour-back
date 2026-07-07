@@ -14,6 +14,8 @@ const {
   shouldSendCustomerReminder,
 } = require("../src/utils/customerReminderScheduler");
 const { validateAppointmentAgainstSchedule } = require("../src/utils/schedule");
+const availabilityRoutes = require("../src/routes/availability.routes");
+const appointmentRoutes = require("../src/routes/appointments");
 
 function run(name, fn) {
   try {
@@ -187,6 +189,43 @@ run("validateAppointmentAgainstSchedule uses one local calendar date for overrid
   );
 
   assert.deepEqual(result, { ok: true });
+});
+
+run("availability slots use barber interval as the reserved duration", () => {
+  const slots = availabilityRoutes._private.makeSlots(
+    [[14 * 60 + 10, 16 * 60]],
+    20,
+  );
+
+  assert.deepEqual(
+    slots.map((slot) => slot.start),
+    ["14:10", "14:30", "14:50", "15:10", "15:30"],
+  );
+  assert.equal(slots.at(-1).end, "15:50");
+});
+
+run("appointment reservation duration prefers barber slot over service duration", () => {
+  const minutes =
+    appointmentRoutes._private.getReservationMinutesForResolvedService({
+      barber: { slotMinutes: 20 },
+      durationMin: 25,
+    });
+
+  assert.equal(minutes, 20);
+});
+
+run("availability starts at custom manual appointment end time", () => {
+  const freeRanges = availabilityRoutes._private.subtractRanges(
+    [[10 * 60, 12 * 60]],
+    [[10 * 60, 10 * 60 + 35]],
+  );
+  const slots = availabilityRoutes._private.makeSlots(freeRanges, 20);
+
+  assert.deepEqual(
+    slots.map((slot) => slot.start),
+    ["10:35", "10:55", "11:15", "11:35"],
+  );
+  assert.equal(slots[0].end, "10:55");
 });
 
 if (process.exitCode) {

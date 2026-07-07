@@ -59,6 +59,20 @@ function createHttpError(status, message) {
   return error;
 }
 
+function getReservationMinutesForResolvedService(resolvedService) {
+  const barberSlotMinutes = Number(resolvedService?.barber?.slotMinutes || 0);
+  if (Number.isFinite(barberSlotMinutes) && barberSlotMinutes > 0) {
+    return barberSlotMinutes;
+  }
+
+  const serviceDurationMin = Number(resolvedService?.durationMin || 0);
+  if (Number.isFinite(serviceDurationMin) && serviceDurationMin > 0) {
+    return serviceDurationMin;
+  }
+
+  return 30;
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -171,10 +185,10 @@ async function resolveAppointmentServicePayload({
   let finalEndAt = endAt ? new Date(endAt) : null;
 
   if (!finalEndAt && finalStartAt) {
+    const reservationMinutes =
+      getReservationMinutesForResolvedService(resolvedService);
     finalEndAt = new Date(finalStartAt);
-    finalEndAt.setMinutes(
-      finalEndAt.getMinutes() + Number(resolvedService.durationMin || 0),
-    );
+    finalEndAt.setMinutes(finalEndAt.getMinutes() + reservationMinutes);
   }
 
   return {
@@ -207,25 +221,39 @@ function formatAppointmentDateTime(startAt, endAt) {
   return { date, time };
 }
 async function getAppointmentBarberName(appointment) {
+  const info = await getAppointmentBarberInfo(appointment);
+  return info.name;
+}
+
+async function getAppointmentBarberInfo(appointment) {
   try {
-    if (!appointment?.barberId) return "-";
+    if (!appointment?.barberId) return { name: "-", phone: "" };
 
     if (
       typeof appointment.barberId === "object" &&
       appointment.barberId?.name
     ) {
-      return appointment.barberId.name;
+      return {
+        name: appointment.barberId.name || "-",
+        phone: appointment.barberId.phone || "",
+      };
     }
 
     const barber = await Barber.findById(appointment.barberId)
-      .select("name")
+      .select("name phone")
       .lean();
 
-    return barber?.name || "-";
+    return { name: barber?.name || "-", phone: barber?.phone || "" };
   } catch (err) {
-    console.error("getAppointmentBarberName error:", err.message);
-    return "-";
+    console.error("getAppointmentBarberInfo error:", err.message);
+    return { name: "-", phone: "" };
   }
+}
+
+function formatBarberLabelForCustomer({ name, phone }) {
+  const cleanName = name || "-";
+  const cleanPhone = String(phone || "").trim();
+  return cleanPhone ? `${cleanName} · ${cleanPhone}` : cleanName;
 }
 
 function getAppointmentBarberId(appointment) {
@@ -370,7 +398,9 @@ async function notifyAppointmentCreated(appointment) {
     const bookingCode = appointment.bookingCode || "-";
     const customerName = appointment.customerName || "לקוח";
     const service = appointment.service || "-";
-    const barberName = await getAppointmentBarberName(appointment);
+    const barberInfo = await getAppointmentBarberInfo(appointment);
+    const barberName = barberInfo.name;
+    const customerBarberLabel = formatBarberLabelForCustomer(barberInfo);
     const barberId = getAppointmentBarberId(appointment);
 
     const adminMessage = `תור חדש נקבע ✅
@@ -419,7 +449,7 @@ async function notifyAppointmentCreated(appointment) {
       // await sendWhatsAppToPhone(customerPhone, customerMessage);
       await sendAppointmentSuccessTemplate(customerPhone, {
         customerName,
-        barberName,
+        barberName: customerBarberLabel,
         service,
         date,
         time,
@@ -441,7 +471,9 @@ async function notifyAppointmentUpdated(appointment) {
     const bookingCode = appointment.bookingCode || "-";
     const customerName = appointment.customerName || "לקוח";
     const service = appointment.service || "-";
-    const barberName = await getAppointmentBarberName(appointment);
+    const barberInfo = await getAppointmentBarberInfo(appointment);
+    const barberName = barberInfo.name;
+    const customerBarberLabel = formatBarberLabelForCustomer(barberInfo);
     const barberId = getAppointmentBarberId(appointment);
 
     const adminMessage = `תור עודכן ✏️
@@ -485,7 +517,7 @@ async function notifyAppointmentUpdated(appointment) {
       // await sendWhatsAppToPhone(customerPhone, customerMessage);
       await sendAppointmentEditTemplate(customerPhone, {
         customerName,
-        barberName,
+        barberName: customerBarberLabel,
         service,
         date,
         time,
@@ -507,7 +539,9 @@ async function notifyAppointmentCancelled(appointment) {
     const bookingCode = appointment.bookingCode || "-";
     const customerName = appointment.customerName || "לקוח";
     const service = appointment.service || "-";
-    const barberName = await getAppointmentBarberName(appointment);
+    const barberInfo = await getAppointmentBarberInfo(appointment);
+    const barberName = barberInfo.name;
+    const customerBarberLabel = formatBarberLabelForCustomer(barberInfo);
     const barberId = getAppointmentBarberId(appointment);
 
     const adminMessage = `תור בוטל ❌
@@ -550,7 +584,7 @@ async function notifyAppointmentCancelled(appointment) {
       // await sendWhatsAppToPhone(customerPhone, customerMessage);
       await sendAppointmentCancelTemplate(customerPhone, {
         customerName,
-        barberName,
+        barberName: customerBarberLabel,
         service,
         date,
         time,
@@ -1352,5 +1386,9 @@ router.delete("/:id/hard", requireAuth, async (req, res) => {
     res.status(500).json({ message: e.message });
   }
 });
+
+router._private = {
+  getReservationMinutesForResolvedService,
+};
 
 module.exports = router;

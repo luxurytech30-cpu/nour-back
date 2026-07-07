@@ -876,9 +876,7 @@ router.post("/:id/accept", async (req, res) => {
       barber,
     });
 
-    const slotMinutes = Number(
-      selectedService.durationMin || barber.slotMinutes || 30,
-    );
+    const slotMinutes = Number(barber.slotMinutes || 30);
     const { startAt, endAt } = makeStartEnd(
       item.date,
       appointmentTime,

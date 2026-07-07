@@ -312,15 +312,14 @@ async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) 
   const barber = await Barber.findById(barberId).lean();
   if (!barber) return { slots: [], slotMinutes: 30 };
 
-  let slotMinutes = Number(barber.slotMinutes || 30);
+  const slotMinutes = Number(barber.slotMinutes || 30);
   if (serviceId) {
     try {
-      const selectedService = await resolveBarberServiceSelection({
+      await resolveBarberServiceSelection({
         barberId,
         serviceId,
         barber,
       });
-      slotMinutes = Number(selectedService.durationMin || slotMinutes);
     } catch {
       return { slots: [], slotMinutes };
     }

@@ -63,9 +63,12 @@ async function buildReminderParams(appointment) {
   let barberName = "-";
   if (appointment.barberId) {
     const barber = await Barber.findById(appointment.barberId)
-      .select("name")
+      .select("name phone")
       .lean();
-    barberName = barber?.name || "-";
+    const barberPhone = String(barber?.phone || "").trim();
+    barberName = barberPhone
+      ? `${barber?.name || "-"} · ${barberPhone}`
+      : barber?.name || "-";
   }
 
   return { customerName, barberName, service, date, time };

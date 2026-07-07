@@ -8,7 +8,13 @@ const {
   toLocalCustomerPhone,
   upsertCustomer,
 } = require("../utils/customerStore");
-const { sendWhatsAppToPhone } = require("../utils/sendMessageWa");
+const { sendBroadcastTemplate } = require("../utils/sendMessageWa");
+
+const BROADCAST_TEST_RECIPIENTS = [
+  { _id: "test-0543596761", name: "בדיקה 1", phone: "0543596761" },
+  { _id: "test-0532374976", name: "בדיקה 2", phone: "0532374976" },
+  { _id: "test-0548077675", name: "בדיקה 3", phone: "0548077675" },
+];
 
 function serializeCustomer(customer) {
   return {
@@ -129,25 +135,49 @@ router.post(
     try {
       const message = String(req.body?.message || "").trim();
       const trustedOnly = req.body?.trustedOnly !== false;
+      const testMode = req.body?.testMode === true;
+      const confirmAll = req.body?.confirmAll === "SEND_TO_ALL_CUSTOMERS";
 
       if (!message) {
         return res.status(400).json({ message: "message is required" });
       }
 
-      const filter = trustedOnly ? { trusted: true } : {};
-      const customers = await Customer.find(filter)
-        .select("name phone normalizedPhone trusted")
-        .lean();
+      if (!testMode && !confirmAll) {
+        return res.status(400).json({
+          message:
+            "Real broadcast is blocked unless confirmAll is SEND_TO_ALL_CUSTOMERS. Use test mode first.",
+        });
+      }
 
-      const uniqueCustomers = customers.filter(
-        (customer) => normalizeCustomerPhone(customer.phone) || customer.normalizedPhone,
-      );
+      let targetCustomers = BROADCAST_TEST_RECIPIENTS;
+
+      if (!testMode) {
+        const filter = trustedOnly ? { trusted: true } : {};
+        const customers = await Customer.find(filter)
+          .select("name phone normalizedPhone trusted")
+          .lean();
+
+        const seenPhones = new Set();
+        targetCustomers = customers
+          .map((customer) => ({
+            ...customer,
+            phone:
+              normalizeCustomerPhone(customer.phone) ||
+              customer.normalizedPhone ||
+              "",
+          }))
+          .filter((customer) => {
+            if (!customer.phone || seenPhones.has(customer.phone)) return false;
+            seenPhones.add(customer.phone);
+            return true;
+          });
+      }
 
       const results = await Promise.allSettled(
-        uniqueCustomers.map(async (customer) => {
-          await sendWhatsAppToPhone(
+        targetCustomers.map(async (customer) => {
+          await sendBroadcastTemplate(
             customer.normalizedPhone || customer.phone,
-            message,
+            { message },
           );
           return {
             _id: String(customer._id),
@@ -159,7 +189,7 @@ router.post(
 
       const sent = results.filter((result) => result.status === "fulfilled");
       const failed = results
-        .map((result, index) => ({ result, customer: uniqueCustomers[index] }))
+        .map((result, index) => ({ result, customer: targetCustomers[index] }))
         .filter((item) => item.result.status === "rejected")
         .map((item) => ({
           _id: String(item.customer._id),
@@ -174,7 +204,8 @@ router.post(
       return res.json({
         ok: true,
         trustedOnly,
-        total: uniqueCustomers.length,
+        testMode,
+        total: targetCustomers.length,
         sent: sent.length,
         failed: failed.length,
         failures: failed.slice(0, 20),

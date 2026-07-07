@@ -23,6 +23,7 @@ const axios = require("axios");
 
 const META_WA_TOKEN = process.env.META_WA_TOKEN;
 const META_WA_PHONE_NUMBER_ID = process.env.META_WA_PHONE_NUMBER_ID;
+const META_WA_BROADCAST_TEMPLATE = process.env.META_WA_BROADCAST_TEMPLATE || "bc";
 
 function normalizeIsraeliPhone(phone) {
   const digits = String(phone || "").replace(/\D/g, "");
@@ -256,6 +257,18 @@ async function sendDailyReportTemplate(phone, { date, barbers }) {
   return data;
 }
 
+async function sendBroadcastTemplate(phone, { message }) {
+  if (!META_WA_BROADCAST_TEMPLATE) {
+    throw new Error(
+      "Missing broadcast template. Create an approved Meta WhatsApp template with one body variable, then set META_WA_BROADCAST_TEMPLATE.",
+    );
+  }
+
+  return sendMetaTemplate(phone, META_WA_BROADCAST_TEMPLATE, [
+    String(message || ""),
+  ]);
+}
+
 module.exports = {
   sendWhatsAppMessage,
   sendWhatsAppToPhone,
@@ -268,4 +281,5 @@ module.exports = {
   sendReminderTemplate,
   sendMonthlyReportTemplate,
   sendDailyReportTemplate,
+  sendBroadcastTemplate,
 };
