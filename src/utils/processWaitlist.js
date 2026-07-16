@@ -212,6 +212,12 @@ const Appointment = require("../models/Appointment");
 const Service = require("../models/Service");
 const { sendWhatsAppToPhone } = require("./sendMessageWa");
 const { resolveBarberServiceSelection } = require("./barberServices");
+const {
+  DEFAULT_TIME_ZONE,
+  buildZonedDayRange,
+  dateToZonedMinutes,
+  getSafeTimeZone,
+} = require("./timeZone");
 
 const ADMIN_WHATSAPP_PHONE = process.env.ADMIN_WHATSAPP_PHONE || "0543596761";
 
@@ -229,9 +235,11 @@ function minutesToTime(total) {
 function rangesToMinutes(ranges) {
   const out = [];
   for (const r of ranges || []) {
-    if (!r?.start || !r?.end) continue;
-    const s = timeToMinutes(r.start);
-    const e = timeToMinutes(r.end);
+    const start = r?.start || r?.startTime;
+    const end = r?.end || r?.endTime;
+    if (!start || !end) continue;
+    const s = timeToMinutes(start);
+    const e = timeToMinutes(end);
     if (s < e) out.push([s, e]);
   }
   return out;
@@ -313,6 +321,7 @@ async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) 
   if (!barber) return { slots: [], slotMinutes: 30 };
 
   const slotMinutes = Number(barber.slotMinutes || 30);
+  const timeZone = getSafeTimeZone(barber.timezone || DEFAULT_TIME_ZONE);
   if (serviceId) {
     try {
       await resolveBarberServiceSelection({
@@ -347,8 +356,7 @@ async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) 
   const openRanges = rangesToMinutes(hours);
   const breakRanges = rangesToMinutes(breaks);
 
-  const dayStart = new Date(`${date}T00:00:00`);
-  const dayEnd = new Date(`${date}T23:59:59.999`);
+  const { dayStart, dayEnd } = buildZonedDayRange(date, timeZone);
 
   const booked = await Appointment.find({
     barberId,
@@ -359,8 +367,8 @@ async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) 
     .lean();
 
   const bookedRanges = booked.map((a) => {
-    const s = a.startAt.getHours() * 60 + a.startAt.getMinutes();
-    const e = a.endAt.getHours() * 60 + a.endAt.getMinutes();
+    const s = dateToZonedMinutes(a.startAt, timeZone);
+    const e = dateToZonedMinutes(a.endAt, timeZone);
     return [s, e];
   });
 

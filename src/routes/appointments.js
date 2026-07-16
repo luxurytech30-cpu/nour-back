@@ -31,6 +31,7 @@ const {
   buildBarberOverlapQuery,
   buildCustomerFutureAppointmentQuery,
 } = require("../utils/appointmentRules");
+const { buildZonedDayRange, zonedDateTimeToUtc } = require("../utils/timeZone");
 
 console.log("✅ appointments routes file loaded");
 
@@ -324,9 +325,7 @@ function canClientManageAppointment(appointment) {
 }
 
 function buildDayRange(date) {
-  const dayStart = new Date(`${date}T00:00:00`);
-  const dayEnd = new Date(`${date}T23:59:59.999`);
-  return { dayStart, dayEnd };
+  return buildZonedDayRange(date);
 }
 async function validateBarberScheduleOrFail(barberId, startAt, endAt) {
   const barber = await Barber.findById(barberId).lean();
@@ -758,7 +757,7 @@ router.post("/", optionalAuth, async (req, res) => {
     let finalNormalizedPhone = "";
 
     if (!finalStartAt && date && time && finalBarberId) {
-      finalStartAt = new Date(`${date}T${time}:00`);
+      finalStartAt = zonedDateTimeToUtc(date, String(time).slice(0, 8));
     }
 
     if (!finalCustomerName && customerId) {

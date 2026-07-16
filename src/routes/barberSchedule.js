@@ -16,12 +16,20 @@ const isDate = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
 
 function normalizeRanges(ranges) {
   const arr = Array.isArray(ranges) ? ranges : [];
-  for (const r of arr) {
-    if (!isTime(r.start) || !isTime(r.end)) {
+  return arr.map((r) => {
+    const start = r?.start || r?.startTime;
+    const end = r?.end || r?.endTime;
+
+    if (!isTime(start) || !isTime(end)) {
       throw new Error("Invalid time format HH:mm");
     }
-  }
-  return arr;
+
+    return {
+      start,
+      end,
+      ...(r?.note ? { note: String(r.note) } : {}),
+    };
+  });
 }
 
 function normalizeMap(mapLike) {

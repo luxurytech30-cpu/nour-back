@@ -14,6 +14,7 @@ const {
   shouldSendCustomerReminder,
 } = require("../src/utils/customerReminderScheduler");
 const { validateAppointmentAgainstSchedule } = require("../src/utils/schedule");
+const { zonedDateTimeToUtc } = require("../src/utils/timeZone");
 const availabilityRoutes = require("../src/routes/availability.routes");
 const appointmentRoutes = require("../src/routes/appointments");
 
@@ -40,8 +41,8 @@ function buildBarberSchedule() {
   };
 }
 
-function localDate(year, monthIndex, day, hours, minutes) {
-  return new Date(year, monthIndex, day, hours, minutes, 0, 0);
+function jerusalemDateTime(date, time) {
+  return zonedDateTimeToUtc(date, `${time}:00`, "Asia/Jerusalem");
 }
 
 run("buildBarberOverlapQuery blocks overlapping bookings for the same barber", () => {
@@ -134,8 +135,8 @@ run("validateAppointmentAgainstSchedule accepts an appointment inside working ho
 
   const result = validateAppointmentAgainstSchedule(
     barber,
-    localDate(2026, 3, 24, 10, 0),
-    localDate(2026, 3, 24, 10, 30),
+    jerusalemDateTime("2026-04-24", "10:00"),
+    jerusalemDateTime("2026-04-24", "10:30"),
   );
 
   assert.deepEqual(result, { ok: true });
@@ -146,12 +147,56 @@ run("validateAppointmentAgainstSchedule blocks an appointment overlapping a brea
 
   const result = validateAppointmentAgainstSchedule(
     barber,
-    localDate(2026, 3, 24, 13, 10),
-    localDate(2026, 3, 24, 13, 40),
+    jerusalemDateTime("2026-04-24", "13:10"),
+    jerusalemDateTime("2026-04-24", "13:40"),
   );
 
   assert.equal(result.ok, false);
   assert.equal(result.message, "Appointment overlaps a break");
+});
+
+run("validateAppointmentAgainstSchedule accepts break fields from timeline format", () => {
+  const barber = buildBarberSchedule();
+  barber.weeklyBreaks = {
+    5: [{ startTime: "13:00", endTime: "13:30" }],
+  };
+
+  const result = validateAppointmentAgainstSchedule(
+    barber,
+    jerusalemDateTime("2026-04-24", "13:10"),
+    jerusalemDateTime("2026-04-24", "13:30"),
+  );
+
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "Appointment overlaps a break");
+});
+
+run("validateAppointmentAgainstSchedule checks breaks in the barber timezone", () => {
+  const barber = {
+    ...buildBarberSchedule(),
+    timezone: "Asia/Jerusalem",
+  };
+
+  const result = validateAppointmentAgainstSchedule(
+    barber,
+    new Date("2026-04-24T10:10:00.000Z"),
+    new Date("2026-04-24T10:30:00.000Z"),
+  );
+
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "Appointment overlaps a break");
+});
+
+run("validateAppointmentAgainstSchedule allows an appointment ending exactly at break start", () => {
+  const barber = buildBarberSchedule();
+
+  const result = validateAppointmentAgainstSchedule(
+    barber,
+    jerusalemDateTime("2026-04-24", "12:40"),
+    jerusalemDateTime("2026-04-24", "13:00"),
+  );
+
+  assert.deepEqual(result, { ok: true });
 });
 
 run("validateAppointmentAgainstSchedule blocks a closed override date", () => {
@@ -160,8 +205,8 @@ run("validateAppointmentAgainstSchedule blocks a closed override date", () => {
 
   const result = validateAppointmentAgainstSchedule(
     barber,
-    new Date("2026-04-24T10:00:00.000Z"),
-    new Date("2026-04-24T10:30:00.000Z"),
+    jerusalemDateTime("2026-04-24", "10:00"),
+    jerusalemDateTime("2026-04-24", "10:30"),
   );
 
   assert.equal(result.ok, false);
@@ -184,8 +229,8 @@ run("validateAppointmentAgainstSchedule uses one local calendar date for overrid
 
   const result = validateAppointmentAgainstSchedule(
     barber,
-    localDate(2026, 3, 24, 1, 0),
-    localDate(2026, 3, 24, 1, 30),
+    jerusalemDateTime("2026-04-24", "01:00"),
+    jerusalemDateTime("2026-04-24", "01:30"),
   );
 
   assert.deepEqual(result, { ok: true });
@@ -202,6 +247,23 @@ run("availability slots use barber interval as the reserved duration", () => {
     ["14:10", "14:30", "14:50", "15:10", "15:30"],
   );
   assert.equal(slots.at(-1).end, "15:50");
+});
+
+run("availability break ranges accept timeline field names", () => {
+  const ranges = availabilityRoutes._private.rangesToMinutes([
+    { startTime: "13:00", endTime: "13:40" },
+  ]);
+
+  const freeRanges = availabilityRoutes._private.subtractRanges(
+    [[12 * 60 + 40, 14 * 60 + 20]],
+    ranges,
+  );
+  const slots = availabilityRoutes._private.makeSlots(freeRanges, 20);
+
+  assert.deepEqual(
+    slots.map((slot) => slot.start),
+    ["12:40", "13:40", "14:00"],
+  );
 });
 
 run("appointment reservation duration prefers barber slot over service duration", () => {

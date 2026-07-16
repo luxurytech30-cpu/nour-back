@@ -443,6 +443,7 @@ const DAILY_HOUR = 21;
 const DAILY_MINUTE = 0;
 const MONTHLY_HOUR = 21;
 const MONTHLY_MINUTE = 10;
+const REPORT_RETRY_CRON = "*/5 * * * *";
 
 function startOfDay(date = new Date()) {
   const d = new Date(date);
@@ -840,10 +841,10 @@ async function startReportScheduler() {
     { timezone: REPORT_TIMEZONE },
   );
 
-  // Retry missed/failed dispatches throughout the day. The dispatch log keeps
-  // successful reports idempotent, so this only sends when a report is absent.
+  // Check every 5 minutes for missed/failed dispatches. The dispatch log keeps
+  // successful reports idempotent, so this only sends again when a report is absent.
   retryJob = cron.schedule(
-    "*/10 * * * *",
+    REPORT_RETRY_CRON,
     () => {
       safelyRunMissedReportsCatchup().catch((err) =>
         console.error("Report retry error:", err.message),

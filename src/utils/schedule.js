@@ -1,24 +1,23 @@
+const {
+  DEFAULT_TIME_ZONE,
+  dateToZonedDateString,
+  dateToZonedMinutes,
+  getSafeTimeZone,
+} = require("./timeZone");
+
 function timeToMin(t) {
   const [hh, mm] = t.split(":").map(Number);
   return hh * 60 + mm;
 }
 
-function dateToMin(d) {
-  return d.getHours() * 60 + d.getMinutes();
-}
-
-function dateToLocalDateString(d) {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 function rangesToMinutes(ranges) {
   const out = [];
   for (const r of ranges || []) {
-    const s = timeToMin(r.start);
-    const e = timeToMin(r.end);
+    const start = r?.start || r?.startTime;
+    const end = r?.end || r?.endTime;
+    if (!start || !end) continue;
+    const s = timeToMin(start);
+    const e = timeToMin(end);
     if (s < e) out.push([s, e]);
   }
   return out;
@@ -60,19 +59,20 @@ function overlapsAnyRange(startMin, endMin, ranges) {
 function validateAppointmentAgainstSchedule(barber, startAt, endAt) {
   const start = new Date(startAt);
   const end = new Date(endAt);
-  const dateStr = dateToLocalDateString(start);
+  const timeZone = getSafeTimeZone(barber?.timezone || DEFAULT_TIME_ZONE);
+  const dateStr = dateToZonedDateString(start, timeZone);
   const schedule = getDaySchedule(barber, dateStr);
 
   if (schedule.isClosed) {
     return { ok: false, message: "This day is closed" };
   }
 
-  if (dateToLocalDateString(end) !== dateStr) {
+  if (dateToZonedDateString(end, timeZone) !== dateStr) {
     return { ok: false, message: "Appointment must start and end on the same day" };
   }
 
-  const startMin = dateToMin(start);
-  const endMin = dateToMin(end);
+  const startMin = dateToZonedMinutes(start, timeZone);
+  const endMin = dateToZonedMinutes(end, timeZone);
 
   if (!(startMin < endMin)) {
     return { ok: false, message: "Invalid time range" };

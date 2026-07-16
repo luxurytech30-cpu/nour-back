@@ -2,6 +2,12 @@ const router = require("express").Router();
 const Barber = require("../models/Barber");
 const Appointment = require("../models/Appointment");
 const { resolveBarberServiceSelection } = require("../utils/barberServices");
+const {
+  DEFAULT_TIME_ZONE,
+  buildZonedDayRange,
+  dateToZonedMinutes,
+  getSafeTimeZone,
+} = require("../utils/timeZone");
 const fail = (message) => ({ success: false, error: message });
 const ok = (data) => ({ success: true, data });
 
@@ -21,9 +27,11 @@ function minToTime(m) {
 function rangesToMinutes(ranges) {
   const out = [];
   for (const r of ranges || []) {
-    if (!r?.start || !r?.end) continue;
-    const s = timeToMin(r.start);
-    const e = timeToMin(r.end);
+    const start = r?.start || r?.startTime;
+    const end = r?.end || r?.endTime;
+    if (!start || !end) continue;
+    const s = timeToMin(start);
+    const e = timeToMin(end);
     if (s < e) out.push([s, e]);
   }
   return out;
@@ -106,6 +114,7 @@ function getBarberHoursForDate(barber, date) {
 
 async function buildBarberAvailability(barber, date, serviceId = null) {
   const slotMinutes = Number(barber.slotMinutes || 30);
+  const timeZone = getSafeTimeZone(barber.timezone || DEFAULT_TIME_ZONE);
 
   if (serviceId) {
     try {
@@ -138,8 +147,7 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
   const openRanges = rangesToMinutes(hours);
   const breakRanges = rangesToMinutes(breaks);
 
-  const dayStart = new Date(`${date}T00:00:00`);
-  const dayEnd = new Date(`${date}T23:59:59.999`);
+  const { dayStart, dayEnd } = buildZonedDayRange(date, timeZone);
 
   const booked = await Appointment.find({
     barberId: barber._id,
@@ -150,10 +158,8 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
     .lean();
 
   const bookedRanges = booked.map((a) => {
-    const s =
-      new Date(a.startAt).getHours() * 60 + new Date(a.startAt).getMinutes();
-    const e =
-      new Date(a.endAt).getHours() * 60 + new Date(a.endAt).getMinutes();
+    const s = dateToZonedMinutes(a.startAt, timeZone);
+    const e = dateToZonedMinutes(a.endAt, timeZone);
     return [s, e];
   });
 
@@ -266,6 +272,7 @@ router.get("/:barberId", async (req, res) => {
 
 router._private = {
   makeSlots,
+  rangesToMinutes,
   subtractRanges,
 };
 
