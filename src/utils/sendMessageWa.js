@@ -233,28 +233,37 @@ async function sendDailyReportTemplate(phone, { date, barbers }) {
     ]),
   ];
 
-  const { data } = await axios.post(
-    url,
-    {
-      messaging_product: "whatsapp",
-      to,
-      type: "template",
-      template: {
-        name: "month_report",
-        language: { code: "en" },
-        components: [{ type: "body", parameters }],
+  try {
+    const { data } = await axios.post(
+      url,
+      {
+        messaging_product: "whatsapp",
+        to,
+        type: "template",
+        template: {
+          name: "month_report",
+          language: { code: "en" },
+          components: [{ type: "body", parameters }],
+        },
       },
-    },
-    {
-      headers: {
-        Authorization: `Bearer ${META_WA_TOKEN}`,
-        "Content-Type": "application/json",
+      {
+        headers: {
+          Authorization: `Bearer ${META_WA_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        timeout: 15000,
       },
-      timeout: 15000,
-    },
-  );
+    );
 
-  return data;
+    return data;
+  } catch (err) {
+    const metaError = err?.response?.data?.error;
+    const message = metaError
+      ? `Meta API error ${metaError.code}: ${metaError.message} (${metaError.error_data?.details || ""})`
+      : err.message;
+    console.error("[Meta WA] sendDailyReportTemplate failed:", JSON.stringify(err?.response?.data || err.message));
+    throw new Error(message);
+  }
 }
 
 async function sendBroadcastTemplate(phone, { message }) {

@@ -436,6 +436,11 @@ const ReportDispatchLog = require("../models/ReportDispatchLog");
 const { sendDailyReportTemplate, sendMonthlyReportTemplate } = require("./sendMessageWa");
 const Service = require("../models/Service");
 const Barber = require("../models/Barber");
+const {
+  buildZonedDayRange,
+  dateToZonedDateString,
+  zonedDateTimeToUtc,
+} = require("./timeZone");
 
 const ADMIN_WHATSAPP_PHONE = process.env.ADMIN_WHATSAPP_PHONE || "0543596761";
 const REPORT_TIMEZONE = "Asia/Jerusalem";
@@ -548,17 +553,31 @@ async function alreadySent(type, key) {
   return !!existing;
 }
 
+async function getDispatchLog(type, key) {
+  return ReportDispatchLog.findOne({ type, key }).lean();
+}
+
 async function markSent(type, key, meta = {}) {
-  await ReportDispatchLog.create({
-    type,
-    key,
-    meta,
-  });
+  await ReportDispatchLog.findOneAndUpdate(
+    { type, key },
+    {
+      $set: {
+        type,
+        key,
+        sentAt: new Date(),
+        meta,
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
+  );
 }
 
 async function buildDailyReportData(targetDate = new Date()) {
-  const from = startOfDay(targetDate);
-  const to = endOfDay(targetDate);
+  const key = getDateKeyInJerusalem(targetDate);
+  const { dayStart: from, dayEnd: to } = buildZonedDayRange(
+    key,
+    REPORT_TIMEZONE,
+  );
 
   const [appointments, activeBarbers, servicePriceMap, barberServicePriceMap] = await Promise.all([
     Appointment.find({
@@ -599,10 +618,10 @@ async function buildDailyReportData(targetDate = new Date()) {
     });
   }
 
-  const d = new Date(targetDate);
-  const dd = String(d.getDate()).padStart(2, "0");
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const yy = String(d.getFullYear()).slice(-2);
+  const [year, month, day] = key.split("-");
+  const dd = day;
+  const mm = month;
+  const yy = year.slice(-2);
   const date = `${dd}.${mm}.${yy}`;
 
   const barbers = Array.from(barberStatsMap.entries())
@@ -661,19 +680,42 @@ async function buildMonthlyReportData(year, monthIndex) {
   };
 }
 
-async function sendDailyReport(targetDate = new Date()) {
+async function sendDailyReport(targetDate = new Date(), options = {}) {
+  const force = !!options.force;
   const key = getDateKeyInJerusalem(targetDate);
 
-  if (await alreadySent("daily", key)) {
+  if (!force && (await alreadySent("daily", key))) {
     console.log(`[REPORT] daily already sent: ${key}`);
-    return;
+    return {
+      sent: false,
+      skipped: true,
+      key,
+      reason: "already_sent",
+      existing: await getDispatchLog("daily", key),
+    };
   }
 
   const reportData = await buildDailyReportData(targetDate);
-  await sendDailyReportTemplate(ADMIN_WHATSAPP_PHONE, reportData);
-  await markSent("daily", key, { date: key });
+  const metaResponse = await sendDailyReportTemplate(
+    ADMIN_WHATSAPP_PHONE,
+    reportData,
+  );
+  await markSent("daily", key, {
+    date: key,
+    phone: ADMIN_WHATSAPP_PHONE,
+    reportData,
+    metaResponse,
+    forced: force,
+    reason: options.reason || "scheduled",
+  });
 
   console.log(`[REPORT] daily sent: ${key}`);
+  return {
+    sent: true,
+    skipped: false,
+    key,
+    metaResponse,
+  };
 }
 
 async function sendMonthlyReport(year, monthIndex) {
@@ -685,8 +727,17 @@ async function sendMonthlyReport(year, monthIndex) {
   }
 
   const reportData = await buildMonthlyReportData(year, monthIndex);
-  await sendMonthlyReportTemplate(ADMIN_WHATSAPP_PHONE, reportData);
-  await markSent("monthly", key, { year, month: monthIndex + 1 });
+  const metaResponse = await sendMonthlyReportTemplate(
+    ADMIN_WHATSAPP_PHONE,
+    reportData,
+  );
+  await markSent("monthly", key, {
+    year,
+    month: monthIndex + 1,
+    phone: ADMIN_WHATSAPP_PHONE,
+    reportData,
+    metaResponse,
+  });
 
   console.log(`[REPORT] monthly sent: ${key}`);
 }
@@ -744,12 +795,7 @@ function getTodayKeyInJerusalem() {
 }
 
 function getDateKeyInJerusalem(date) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: REPORT_TIMEZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(date));
+  return dateToZonedDateString(date, REPORT_TIMEZONE);
 }
 
 function shiftDateKey(dateKey, days) {
@@ -776,12 +822,16 @@ async function runMissedReportsCatchup() {
     // as soon as it is available again the following day.
     if (!(await alreadySent("daily", yesterdayKey))) {
       console.log(`[REPORT] catch-up daily send for ${yesterdayKey}`);
-      await sendDailyReport(new Date(`${yesterdayKey}T12:00:00`));
+      await sendDailyReport(
+        zonedDateTimeToUtc(yesterdayKey, "12:00:00", REPORT_TIMEZONE),
+      );
     }
 
     if (hasReachedDailySendTime() && !(await alreadySent("daily", todayKey))) {
       console.log(`[REPORT] catch-up daily send for ${todayKey}`);
-      await sendDailyReport(new Date(`${todayKey}T12:00:00`));
+      await sendDailyReport(
+        zonedDateTimeToUtc(todayKey, "12:00:00", REPORT_TIMEZONE),
+      );
     }
 
     const monthInfo = getCurrentMonthKeyInJerusalem();

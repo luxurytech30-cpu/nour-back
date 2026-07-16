@@ -7,6 +7,8 @@ const {
   sendMonthlyReport,
   getReportSchedulerStatus,
 } = require("../utils/reportScheduler");
+const ReportDispatchLog = require("../models/ReportDispatchLog");
+const { zonedDateTimeToUtc } = require("../utils/timeZone");
 
 console.log("XXXXX");
 router.get("/status", (req, res) => {
@@ -29,8 +31,53 @@ router.get("/start", (req, res) => {
 
 router.get("/daily", async (req, res) => {
   try {
-    await sendDailyReport(new Date());
-    res.json({ ok: true, message: "Daily report sent" });
+    const force = req.query.force === "1" || req.query.force === "true";
+    const date = typeof req.query.date === "string" ? req.query.date : "";
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
+      ? zonedDateTimeToUtc(date, "12:00:00", "Asia/Jerusalem")
+      : new Date();
+
+    const result = await sendDailyReport(targetDate, {
+      force,
+      reason: force ? "manual_force" : "manual",
+    });
+
+    res.json({
+      ok: true,
+      message: result.sent
+        ? "Daily report sent"
+        : "Daily report was already marked as sent",
+      result,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: err.message });
+  }
+});
+
+router.get("/daily/logs", async (req, res) => {
+  try {
+    const limit = Math.min(Number(req.query.limit || 14), 60);
+    const logs = await ReportDispatchLog.find({ type: "daily" })
+      .sort({ key: -1, sentAt: -1 })
+      .limit(limit)
+      .lean();
+
+    res.json({
+      ok: true,
+      logs: logs.map((log) => ({
+        key: log.key,
+        sentAt: log.sentAt,
+        phone: log.meta?.phone,
+        forced: !!log.meta?.forced,
+        reason: log.meta?.reason || "",
+        metaMessageId: log.meta?.metaResponse?.messages?.[0]?.id || "",
+        metaStatus:
+          log.meta?.metaResponse?.messages?.[0]?.message_status ||
+          log.meta?.metaResponse?.messages?.[0]?.status ||
+          "",
+      })),
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: err.message });
