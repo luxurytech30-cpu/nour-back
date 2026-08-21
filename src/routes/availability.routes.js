@@ -41,19 +41,25 @@ function subtractRanges(base, blocks) {
   return result;
 }
 
-function makeSlots(openRanges, slotMinutes) {
+function makeSlots(openRanges, reservationMinutes, stepMinutes = reservationMinutes) {
   const slots = [];
-  const step = Number(slotMinutes || 30);
+  const duration = Number(reservationMinutes || 30);
+  const step = Number(stepMinutes || duration);
 
-  if (!Number.isFinite(step) || step <= 0) return slots;
+  if (
+    !Number.isFinite(duration) ||
+    duration <= 0 ||
+    !Number.isFinite(step) ||
+    step <= 0
+  ) return slots;
 
   for (const [s, e] of openRanges) {
     let t = s;
 
-    while (t + step <= e) {
+    while (t + duration <= e) {
       slots.push({
         start: minToTime(t),
-        end: minToTime(t + step),
+        end: minToTime(t + duration),
       });
       t += step;
     }
@@ -64,15 +70,17 @@ function makeSlots(openRanges, slotMinutes) {
 
 async function buildBarberAvailability(barber, date, serviceId = null) {
   const slotMinutes = Number(barber.slotMinutes || 30);
+  let reservationMinutes = slotMinutes;
   const timeZone = getSafeTimeZone(barber.timezone || DEFAULT_TIME_ZONE);
 
   if (serviceId) {
     try {
-      await resolveBarberServiceSelection({
+      const resolvedService = await resolveBarberServiceSelection({
         barberId: barber._id,
         serviceId,
         barber,
       });
+      reservationMinutes = Number(resolvedService.durationMin || slotMinutes);
     } catch (error) {
       return {
         barberId: String(barber._id),
@@ -121,12 +129,13 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
     ...bookedRanges,
   ]);
 
-  const slots = makeSlots(freeRanges, slotMinutes);
+  const slots = makeSlots(freeRanges, reservationMinutes, slotMinutes);
 
   return {
     barberId: String(barber._id),
     barberName: barber.name || "",
     slotMinutes,
+    reservationMinutes,
     slots,
   };
 }
@@ -215,6 +224,7 @@ router.get("/:barberId", async (req, res) => {
         date,
         barberId,
         slotMinutes: availability.slotMinutes,
+        reservationMinutes: availability.reservationMinutes,
         slots: availability.slots,
       }),
     );

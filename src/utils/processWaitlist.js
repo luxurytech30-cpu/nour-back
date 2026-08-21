@@ -264,16 +264,18 @@ function subtractRanges(base, blocks) {
   return result;
 }
 
-function makeSlots(openRanges, slotMinutes) {
+function makeSlots(openRanges, reservationMinutes, stepMinutes = reservationMinutes) {
   const slots = [];
+  const duration = Number(reservationMinutes || 30);
+  const step = Number(stepMinutes || duration);
   for (const [s, e] of openRanges) {
     let t = s;
-    while (t + slotMinutes <= e) {
+    while (t + duration <= e) {
       slots.push({
         start: minutesToTime(t),
-        end: minutesToTime(t + slotMinutes),
+        end: minutesToTime(t + duration),
       });
-      t += slotMinutes;
+      t += step;
     }
   }
   return slots;
@@ -321,14 +323,16 @@ async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) 
   if (!barber) return { slots: [], slotMinutes: 30 };
 
   const slotMinutes = Number(barber.slotMinutes || 30);
+  let reservationMinutes = slotMinutes;
   const timeZone = getSafeTimeZone(barber.timezone || DEFAULT_TIME_ZONE);
   if (serviceId) {
     try {
-      await resolveBarberServiceSelection({
+      const resolvedService = await resolveBarberServiceSelection({
         barberId,
         serviceId,
         barber,
       });
+      reservationMinutes = Number(resolvedService.durationMin || slotMinutes);
     } catch {
       return { slots: [], slotMinutes };
     }
@@ -379,7 +383,8 @@ async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) 
 
   return {
     slotMinutes,
-    slots: makeSlots(freeRanges, slotMinutes),
+    reservationMinutes,
+    slots: makeSlots(freeRanges, reservationMinutes, slotMinutes),
   };
 }
 

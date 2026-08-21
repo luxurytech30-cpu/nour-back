@@ -318,14 +318,27 @@ run("availability never creates a slot that crosses a break", () => {
   ]);
 });
 
-run("appointment reservation duration prefers barber slot over service duration", () => {
+run("appointment reservation duration uses the barber-specific service duration", () => {
   const minutes =
     appointmentRoutes._private.getReservationMinutesForResolvedService({
       barber: { slotMinutes: 20 },
       durationMin: 25,
     });
 
-  assert.equal(minutes, 20);
+  assert.equal(minutes, 25);
+});
+
+run("availability uses service duration while keeping the barber slot interval", () => {
+  const slots = availabilityRoutes._private.makeSlots(
+    [[10 * 60, 11 * 60 + 10]],
+    40,
+    20,
+  );
+
+  assert.deepEqual(slots, [
+    { start: "10:00", end: "10:40" },
+    { start: "10:20", end: "11:00" },
+  ]);
 });
 
 run("WhatsApp appointment time contains only the start time", () => {

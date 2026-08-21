@@ -876,11 +876,13 @@ router.post("/:id/accept", async (req, res) => {
       barber,
     });
 
-    const slotMinutes = Number(barber.slotMinutes || 30);
+    const reservationMinutes = Number(
+      selectedService.durationMin || barber.slotMinutes || 30,
+    );
     const { startAt, endAt } = makeStartEnd(
       item.date,
       appointmentTime,
-      slotMinutes,
+      reservationMinutes,
     );
 
     const appointment = await withBarberBookingLock(item.barberId, async () => {

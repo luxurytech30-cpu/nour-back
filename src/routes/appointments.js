@@ -61,14 +61,14 @@ function createHttpError(status, message) {
 }
 
 function getReservationMinutesForResolvedService(resolvedService) {
-  const barberSlotMinutes = Number(resolvedService?.barber?.slotMinutes || 0);
-  if (Number.isFinite(barberSlotMinutes) && barberSlotMinutes > 0) {
-    return barberSlotMinutes;
-  }
-
   const serviceDurationMin = Number(resolvedService?.durationMin || 0);
   if (Number.isFinite(serviceDurationMin) && serviceDurationMin > 0) {
     return serviceDurationMin;
+  }
+
+  const barberSlotMinutes = Number(resolvedService?.barber?.slotMinutes || 0);
+  if (Number.isFinite(barberSlotMinutes) && barberSlotMinutes > 0) {
+    return barberSlotMinutes;
   }
 
   return 30;
