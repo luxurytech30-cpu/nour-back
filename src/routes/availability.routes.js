@@ -2,6 +2,7 @@ const router = require("express").Router();
 const Barber = require("../models/Barber");
 const Appointment = require("../models/Appointment");
 const { resolveBarberServiceSelection } = require("../utils/barberServices");
+const { getDaySchedule, rangesToMinutes } = require("../utils/schedule");
 const {
   DEFAULT_TIME_ZONE,
   buildZonedDayRange,
@@ -13,28 +14,10 @@ const ok = (data) => ({ success: true, data });
 
 const isDate = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
 
-function timeToMin(t) {
-  const [hh, mm] = t.split(":").map(Number);
-  return hh * 60 + mm;
-}
-
 function minToTime(m) {
   const hh = String(Math.floor(m / 60)).padStart(2, "0");
   const mm = String(m % 60).padStart(2, "0");
   return `${hh}:${mm}`;
-}
-
-function rangesToMinutes(ranges) {
-  const out = [];
-  for (const r of ranges || []) {
-    const start = r?.start || r?.startTime;
-    const end = r?.end || r?.endTime;
-    if (!start || !end) continue;
-    const s = timeToMin(start);
-    const e = timeToMin(end);
-    if (s < e) out.push([s, e]);
-  }
-  return out;
 }
 
 function subtractRanges(base, blocks) {
@@ -79,39 +62,6 @@ function makeSlots(openRanges, slotMinutes) {
   return slots;
 }
 
-function getBarberHoursForDate(barber, date) {
-  const dow = new Date(`${date}T00:00:00`).getDay();
-  const dayKey = String(dow);
-
-  const override = (barber.overrides || []).find((o) => o.date === date);
-
-  if (override?.isClosed) {
-    return {
-      isClosed: true,
-      hours: [],
-      breaks: [],
-    };
-  }
-
-  const hours = override?.hours?.length
-    ? override.hours
-    : (barber.weeklyHours?.get
-        ? barber.weeklyHours.get(dayKey)
-        : barber.weeklyHours?.[dayKey]) || [];
-
-  const breaks = override?.breaks?.length
-    ? override.breaks
-    : (barber.weeklyBreaks?.get
-        ? barber.weeklyBreaks.get(dayKey)
-        : barber.weeklyBreaks?.[dayKey]) || [];
-
-  return {
-    isClosed: false,
-    hours,
-    breaks,
-  };
-}
-
 async function buildBarberAvailability(barber, date, serviceId = null) {
   const slotMinutes = Number(barber.slotMinutes || 30);
   const timeZone = getSafeTimeZone(barber.timezone || DEFAULT_TIME_ZONE);
@@ -133,7 +83,10 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
     }
   }
 
-  const { isClosed, hours, breaks } = getBarberHoursForDate(barber, date);
+  // Availability and the final appointment write must use exactly the same
+  // schedule resolution. This is especially important for /any/all: each
+  // barber's breaks are removed before that barber is attached to a slot.
+  const { isClosed, hours, breaks } = getDaySchedule(barber, date);
 
   if (isClosed) {
     return {

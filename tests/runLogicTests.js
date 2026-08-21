@@ -17,6 +17,7 @@ const { validateAppointmentAgainstSchedule } = require("../src/utils/schedule");
 const { zonedDateTimeToUtc } = require("../src/utils/timeZone");
 const availabilityRoutes = require("../src/routes/availability.routes");
 const appointmentRoutes = require("../src/routes/appointments");
+const { buildAdminPushPayload } = require("../src/utils/sendPushToAdmins");
 
 function run(name, fn) {
   try {
@@ -155,6 +156,32 @@ run("validateAppointmentAgainstSchedule blocks an appointment overlapping a brea
   assert.equal(result.message, "Appointment overlaps a break");
 });
 
+run("validateAppointmentAgainstSchedule blocks an appointment containing a whole break", () => {
+  const barber = buildBarberSchedule();
+
+  const result = validateAppointmentAgainstSchedule(
+    barber,
+    jerusalemDateTime("2026-04-24", "12:45"),
+    jerusalemDateTime("2026-04-24", "13:45"),
+  );
+
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "Appointment overlaps a break");
+});
+
+run("validateAppointmentAgainstSchedule blocks an appointment starting inside a break", () => {
+  const barber = buildBarberSchedule();
+
+  const result = validateAppointmentAgainstSchedule(
+    barber,
+    jerusalemDateTime("2026-04-24", "13:15"),
+    jerusalemDateTime("2026-04-24", "13:30"),
+  );
+
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "Appointment overlaps a break");
+});
+
 run("validateAppointmentAgainstSchedule accepts break fields from timeline format", () => {
   const barber = buildBarberSchedule();
   barber.weeklyBreaks = {
@@ -194,6 +221,18 @@ run("validateAppointmentAgainstSchedule allows an appointment ending exactly at 
     barber,
     jerusalemDateTime("2026-04-24", "12:40"),
     jerusalemDateTime("2026-04-24", "13:00"),
+  );
+
+  assert.deepEqual(result, { ok: true });
+});
+
+run("validateAppointmentAgainstSchedule allows an appointment starting exactly at break end", () => {
+  const barber = buildBarberSchedule();
+
+  const result = validateAppointmentAgainstSchedule(
+    barber,
+    jerusalemDateTime("2026-04-24", "13:30"),
+    jerusalemDateTime("2026-04-24", "14:00"),
   );
 
   assert.deepEqual(result, { ok: true });
@@ -266,6 +305,19 @@ run("availability break ranges accept timeline field names", () => {
   );
 });
 
+run("availability never creates a slot that crosses a break", () => {
+  const freeRanges = availabilityRoutes._private.subtractRanges(
+    [[12 * 60 + 30, 14 * 60]],
+    [[13 * 60, 13 * 60 + 30]],
+  );
+  const slots = availabilityRoutes._private.makeSlots(freeRanges, 30);
+
+  assert.deepEqual(slots, [
+    { start: "12:30", end: "13:00" },
+    { start: "13:30", end: "14:00" },
+  ]);
+});
+
 run("appointment reservation duration prefers barber slot over service duration", () => {
   const minutes =
     appointmentRoutes._private.getReservationMinutesForResolvedService({
@@ -274,6 +326,31 @@ run("appointment reservation duration prefers barber slot over service duration"
     });
 
   assert.equal(minutes, 20);
+});
+
+run("WhatsApp appointment time contains only the start time", () => {
+  const formatted = appointmentRoutes._private.formatAppointmentDateTime(
+    new Date("2026-04-24T10:00:00.000Z"),
+  );
+
+  assert.ok(formatted.time);
+  assert.equal(formatted.time.includes(" - "), false);
+});
+
+run("admin push payload produces one controlled app notification", () => {
+  const payload = buildAdminPushPayload({
+    tokens: ["device-token"],
+    title: "New appointment",
+    body: "Customer at 12:00",
+    data: { type: "appointment_created", appointmentId: "appointment-1" },
+    barberId: "barber-1",
+  });
+
+  assert.equal(payload.notification, undefined);
+  assert.equal(payload.webpush.notification, undefined);
+  assert.equal(payload.data.title, "New appointment");
+  assert.equal(payload.data.body, "Customer at 12:00");
+  assert.equal(payload.data.appointmentId, "appointment-1");
 });
 
 run("availability starts at custom manual appointment end time", () => {

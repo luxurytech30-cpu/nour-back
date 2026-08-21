@@ -199,24 +199,16 @@ async function resolveAppointmentServicePayload({
   };
 }
 
-function formatAppointmentDateTime(startAt, endAt) {
+function formatAppointmentDateTime(startAt) {
   const start = startAt ? new Date(startAt) : null;
-  const end = endAt ? new Date(endAt) : null;
 
   const date = start ? start.toLocaleDateString("he-IL") : "-";
 
   const time = start
-    ? `${start.toLocaleTimeString("he-IL", {
+    ? start.toLocaleTimeString("he-IL", {
         hour: "2-digit",
         minute: "2-digit",
-      })}${
-        end
-          ? ` - ${end.toLocaleTimeString("he-IL", {
-              hour: "2-digit",
-              minute: "2-digit",
-            })}`
-          : ""
-      }`
+      })
     : "-";
 
   return { date, time };
@@ -388,10 +380,7 @@ async function findOverlap({ barberId, startAt, endAt, excludeId = null }) {
 
 async function notifyAppointmentCreated(appointment) {
   try {
-    const { date, time } = formatAppointmentDateTime(
-      appointment.startAt,
-      appointment.endAt,
-    );
+    const { date, time } = formatAppointmentDateTime(appointment.startAt);
 
     const customerPhone = normalizeIsraeliPhone(appointment.phone);
     const bookingCode = appointment.bookingCode || "-";
@@ -461,10 +450,7 @@ async function notifyAppointmentCreated(appointment) {
 
 async function notifyAppointmentUpdated(appointment) {
   try {
-    const { date, time } = formatAppointmentDateTime(
-      appointment.startAt,
-      appointment.endAt,
-    );
+    const { date, time } = formatAppointmentDateTime(appointment.startAt);
 
     const customerPhone = normalizeIsraeliPhone(appointment.phone);
     const bookingCode = appointment.bookingCode || "-";
@@ -529,10 +515,7 @@ async function notifyAppointmentUpdated(appointment) {
 
 async function notifyAppointmentCancelled(appointment) {
   try {
-    const { date, time } = formatAppointmentDateTime(
-      appointment.startAt,
-      appointment.endAt,
-    );
+    const { date, time } = formatAppointmentDateTime(appointment.startAt);
 
     const customerPhone = normalizeIsraeliPhone(appointment.phone);
     const bookingCode = appointment.bookingCode || "-";
@@ -596,10 +579,7 @@ async function notifyAppointmentCancelled(appointment) {
 
 async function notifyAppointmentDeleted(appointment) {
   try {
-    const { date, time } = formatAppointmentDateTime(
-      appointment.startAt,
-      appointment.endAt,
-    );
+    const { date, time } = formatAppointmentDateTime(appointment.startAt);
 
     const customerPhone = normalizeIsraeliPhone(appointment.phone);
     const bookingCode = appointment.bookingCode || "-";
@@ -1387,6 +1367,7 @@ router.delete("/:id/hard", requireAuth, async (req, res) => {
 });
 
 router._private = {
+  formatAppointmentDateTime,
   getReservationMinutesForResolvedService,
 };
 

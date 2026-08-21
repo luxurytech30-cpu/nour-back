@@ -93,5 +93,7 @@ function validateAppointmentAgainstSchedule(barber, startAt, endAt) {
 }
 
 module.exports = {
+  getDaySchedule,
+  rangesToMinutes,
   validateAppointmentAgainstSchedule,
 };

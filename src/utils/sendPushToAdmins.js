@@ -2,6 +2,31 @@ const AdminDevice = require("../models/AdminDevice");
 const User = require("../models/User");
 const admin = require("../config/firebaseAdmin");
 
+function buildAdminPushPayload({ tokens, title, body, data, barberId }) {
+  return {
+    tokens,
+    // Use a data-only message. A top-level Firebase `notification` is shown
+    // automatically by the browser in the background; our service worker also
+    // shows it, which resulted in two notifications for one appointment.
+    data: Object.fromEntries(
+      Object.entries({
+        ...data,
+        title,
+        body,
+        barberId: barberId ? String(barberId) : "",
+      }).map(([key, value]) => [key, String(value)]),
+    ),
+    webpush: {
+      headers: {
+        Urgency: "high",
+      },
+      fcmOptions: {
+        link: "/admin",
+      },
+    },
+  };
+}
+
 async function sendPushToRelevantAdmins({
   title,
   body,
@@ -95,31 +120,13 @@ async function sendPushToRelevantAdmins({
       tokens.map((t) => `${t.slice(0, 20)}...`),
     );
 
-    const payload = {
+    const payload = buildAdminPushPayload({
       tokens,
-      notification: {
-        title,
-        body,
-      },
-      data: Object.fromEntries(
-        Object.entries({
-          ...data,
-          barberId: barberId ? String(barberId) : "",
-        }).map(([k, v]) => [k, String(v)]),
-      ),
-      webpush: {
-        notification: {
-          title,
-          body,
-          icon: "/icons/icon-192.png",
-          badge: "/icons/icon-192.png",
-          requireInteraction: true,
-        },
-        fcmOptions: {
-          link: "/admin",
-        },
-      },
-    };
+      title,
+      body,
+      data,
+      barberId,
+    });
 
     console.log("TARGET PUSH PAYLOAD:", {
       ...payload,
@@ -181,4 +188,7 @@ async function sendPushToRelevantAdmins({
   }
 }
 
-module.exports = { sendPushToRelevantAdmins };
+module.exports = {
+  buildAdminPushPayload,
+  sendPushToRelevantAdmins,
+};
