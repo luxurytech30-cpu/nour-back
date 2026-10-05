@@ -25,6 +25,9 @@ function serializeCustomer(customer) {
     normalizedPhone: customer.normalizedPhone || "",
     trusted: Boolean(customer.trusted),
     source: customer.source || "",
+    isBlocked: Boolean(customer.isBlocked),
+    blockReason: customer.blockReason || "",
+    blockedAt: customer.blockedAt || null,
   };
 }
 
@@ -37,7 +40,9 @@ router.get("/authorization", async (req, res) => {
 
     const customer = await Customer.findOne({ normalizedPhone }).lean();
     return res.json({
-      trusted: Boolean(customer?.trusted),
+      trusted: Boolean(customer?.trusted) && !customer?.isBlocked,
+      blocked: Boolean(customer?.isBlocked),
+      blockReason: customer?.blockReason || "",
       customer: customer ? serializeCustomer(customer) : null,
     });
   } catch (error) {
@@ -51,6 +56,8 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
     const q = String(req.query.q || "").trim();
     const limit = Math.min(Number(req.query.limit || 500), 1000);
     const filter = {};
+    if (req.query.blocked === "true") filter.isBlocked = true;
+    if (req.query.blocked === "false") filter.isBlocked = { $ne: true };
 
     if (q) {
       const normalized = normalizeCustomerPhone(q);
@@ -72,6 +79,69 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
     return res.json({ customers: customers.map(serializeCustomer) });
   } catch (error) {
     console.error("LIST CUSTOMERS ERROR:", error);
+    return res.status(500).json({ message: error.message });
+  }
+});
+
+router.patch("/:id/block", requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const blocked = req.body?.blocked !== false;
+    const reason = String(req.body?.reason || "").trim();
+    const customer = await Customer.findByIdAndUpdate(
+      req.params.id,
+      {
+        $set: {
+          isBlocked: blocked,
+          blockReason: blocked ? reason : "",
+          blockedAt: blocked ? new Date() : null,
+          blockedByUserId: blocked ? req.user?._id || null : null,
+        },
+      },
+      { new: true },
+    ).lean();
+
+    if (!customer) return res.status(404).json({ message: "Customer not found" });
+    return res.json({ customer: serializeCustomer(customer) });
+  } catch (error) {
+    console.error("UPDATE CUSTOMER BLOCK ERROR:", error);
+    return res.status(500).json({ message: error.message });
+  }
+});
+
+router.post("/block-by-phone", requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const phone = String(req.body?.phone || "").trim();
+    const normalizedPhone = normalizeCustomerPhone(phone);
+    const blocked = req.body?.blocked !== false;
+    const reason = String(req.body?.reason || "").trim();
+    const name = cleanCustomerName(req.body?.name || "");
+
+    if (!normalizedPhone) {
+      return res.status(400).json({ message: "יש להזין מספר טלפון תקין" });
+    }
+
+    let customer = await Customer.findOne({ normalizedPhone });
+    if (!customer) {
+      if (!blocked) {
+        return res.status(404).json({ message: "לא נמצא לקוח עם מספר הטלפון הזה" });
+      }
+      customer = await upsertCustomer({
+        name: name || "לקוח חסום",
+        phone,
+        trusted: false,
+        source: "admin_block",
+      });
+    }
+
+    customer.isBlocked = blocked;
+    customer.blockReason = blocked ? reason : "";
+    customer.blockedAt = blocked ? new Date() : null;
+    customer.blockedByUserId = blocked ? req.user?._id || null : null;
+    await customer.save();
+
+    return res.json({ customer: serializeCustomer(customer) });
+  } catch (error) {
+    console.error("UPDATE CUSTOMER BLOCK BY PHONE ERROR:", error);
     return res.status(500).json({ message: error.message });
   }
 });

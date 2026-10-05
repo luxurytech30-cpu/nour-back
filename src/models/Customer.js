@@ -25,6 +25,14 @@ const CustomerSchema = new mongoose.Schema(
       default: "manual",
     },
     lastVerifiedAt: { type: Date, default: null },
+    isBlocked: { type: Boolean, default: false, index: true },
+    blockReason: { type: String, default: "", trim: true },
+    blockedAt: { type: Date, default: null },
+    blockedByUserId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
   },
   { timestamps: true },
 );

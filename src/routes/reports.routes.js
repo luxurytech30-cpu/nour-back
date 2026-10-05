@@ -67,7 +67,11 @@ router.get("/daily/logs", async (req, res) => {
       ok: true,
       logs: logs.map((log) => ({
         key: log.key,
+        status: log.status || "sent",
         sentAt: log.sentAt,
+        lastAttemptAt: log.lastAttemptAt,
+        attemptCount: log.attemptCount || 0,
+        lastError: log.lastError || "",
         phone: log.meta?.phone,
         forced: !!log.meta?.forced,
         reason: log.meta?.reason || "",

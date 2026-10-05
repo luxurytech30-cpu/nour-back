@@ -14,8 +14,17 @@ const reportDispatchLogSchema = new mongoose.Schema(
     },
     sentAt: {
       type: Date,
-      default: Date.now,
+      default: null,
     },
+    status: {
+      type: String,
+      enum: ["pending", "sent", "failed"],
+      default: "sent",
+      index: true,
+    },
+    attemptCount: { type: Number, default: 0 },
+    lastAttemptAt: { type: Date, default: null },
+    lastError: { type: String, default: "" },
     meta: {
       type: mongoose.Schema.Types.Mixed,
       default: {},

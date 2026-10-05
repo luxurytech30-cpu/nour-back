@@ -723,6 +723,11 @@ router.post("/", optionalAuth, async (req, res) => {
       date,
       time,
     } = req.body;
+    // The public booking screens submit date/time, while the management forms
+    // submit explicit startAt/endAt values. A logged-in admin may still use the
+    // public screen in the same browser, so authentication alone must not bypass
+    // a customer's phone block.
+    const publicBookingRequest = Boolean(date && time && !startAt);
 
     let finalBarberId = barberId;
     let finalStartAt = startAt;
@@ -768,6 +773,23 @@ router.post("/", optionalAuth, async (req, res) => {
 
     finalNormalizedPhone = normalizeCustomerPhone(finalPhone);
     finalPhone = toLocalCustomerPhone(finalPhone);
+
+    if (!admin || publicBookingRequest) {
+      const blockedCustomer = await Customer.findOne({
+        normalizedPhone: finalNormalizedPhone,
+        isBlocked: true,
+      })
+        .select("blockReason")
+        .lean();
+      if (blockedCustomer) {
+        throw createHttpError(
+          403,
+          blockedCustomer.blockReason
+            ? `לא ניתן לקבוע תור חדש. סיבה: ${blockedCustomer.blockReason}`
+            : "לא ניתן לקבוע תור חדש עבור לקוח זה. יש ליצור קשר עם העסק.",
+        );
+      }
+    }
 
     const resolvedService = await resolveAppointmentServicePayload({
       barberId: finalBarberId,
@@ -1237,6 +1259,10 @@ router.patch("/:id", requireAuth, async (req, res) => {
 
     await withBarberLocks([oldBarberId, appt.barberId], async () => {
       if (appt.status !== "cancelled") {
+        // Customer moves must obey hours and breaks. An authenticated admin/barber
+        // may intentionally override the schedule from the timeline after seeing
+        // the warning in the management UI.
+        if (!admin) {
         const scheduleCheck = await validateBarberScheduleOrFail(
           appt.barberId,
           appt.startAt,
@@ -1244,6 +1270,7 @@ router.patch("/:id", requireAuth, async (req, res) => {
         );
         if (!scheduleCheck.ok) {
           throw createHttpError(scheduleCheck.status, scheduleCheck.message);
+        }
         }
         if (!admin) {
           const overlap = await findOverlap({

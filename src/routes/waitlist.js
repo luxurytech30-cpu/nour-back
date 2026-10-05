@@ -377,6 +377,7 @@ const crypto = require("crypto");
 
 const Waitlist = require("../models/Waitlist");
 const Appointment = require("../models/Appointment");
+const Customer = require("../models/Customer");
 const Barber = require("../models/Barber");
 const Service = require("../models/Service");
 const BarberBookingLock = require("../models/BarberBookingLock");
@@ -664,6 +665,22 @@ router.post("/", async (req, res) => {
 
     const cleanPhone = toLocalCustomerPhone(phone);
     const normalizedPhone = normalizeCustomerPhone(cleanPhone);
+
+    const blockedCustomer = await Customer.findOne({
+      normalizedPhone,
+      isBlocked: true,
+    })
+      .select("blockReason")
+      .lean();
+    if (blockedCustomer) {
+      return res.status(403).json(
+        fail(
+          blockedCustomer.blockReason
+            ? `לא ניתן להצטרף לרשימת ההמתנה. סיבה: ${blockedCustomer.blockReason}`
+            : "לא ניתן לקבוע תור חדש עבור לקוח זה. יש ליצור קשר עם העסק.",
+        ),
+      );
+    }
 
     const existingActiveAppointmentQuery = buildCustomerFutureAppointmentQuery({
       customerId,

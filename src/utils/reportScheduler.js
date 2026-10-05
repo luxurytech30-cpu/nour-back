@@ -449,6 +449,10 @@ const DAILY_MINUTE = 0;
 const MONTHLY_HOUR = 21;
 const MONTHLY_MINUTE = 10;
 const REPORT_RETRY_CRON = "*/5 * * * *";
+const DAILY_CATCHUP_DAYS = Math.max(
+  2,
+  Math.min(Number(process.env.DAILY_REPORT_CATCHUP_DAYS) || 14, 60),
+);
 
 function startOfDay(date = new Date()) {
   const d = new Date(date);
@@ -549,7 +553,12 @@ function getStatusLabel(status) {
 }
 
 async function alreadySent(type, key) {
-  const existing = await ReportDispatchLog.findOne({ type, key }).lean();
+  const existing = await ReportDispatchLog.findOne({
+    type,
+    key,
+    // Rows created before status tracking were successful dispatches.
+    $or: [{ status: "sent" }, { status: { $exists: false } }],
+  }).lean();
   return !!existing;
 }
 
@@ -565,10 +574,41 @@ async function markSent(type, key, meta = {}) {
         type,
         key,
         sentAt: new Date(),
+        status: "sent",
+        lastAttemptAt: new Date(),
+        lastError: "",
         meta,
       },
     },
     { upsert: true, new: true, setDefaultsOnInsert: true },
+  );
+}
+
+async function markAttempt(type, key, meta = {}) {
+  await ReportDispatchLog.findOneAndUpdate(
+    { type, key },
+    {
+      $set: { type, key, status: "pending", lastAttemptAt: new Date(), meta },
+      $inc: { attemptCount: 1 },
+    },
+    { upsert: true, setDefaultsOnInsert: true },
+  );
+}
+
+async function markFailed(type, key, error, meta = {}) {
+  await ReportDispatchLog.findOneAndUpdate(
+    { type, key },
+    {
+      $set: {
+        type,
+        key,
+        status: "failed",
+        lastAttemptAt: new Date(),
+        lastError: error?.message || String(error),
+        meta,
+      },
+    },
+    { upsert: true, setDefaultsOnInsert: true },
   );
 }
 
@@ -695,27 +735,52 @@ async function sendDailyReport(targetDate = new Date(), options = {}) {
     };
   }
 
-  const reportData = await buildDailyReportData(targetDate);
-  const metaResponse = await sendDailyReportTemplate(
-    ADMIN_WHATSAPP_PHONE,
-    reportData,
-  );
-  await markSent("daily", key, {
+  const reason = options.reason || "scheduled";
+  console.log(`[REPORT] daily attempt: ${key} (${reason})`);
+  await markAttempt("daily", key, {
     date: key,
     phone: ADMIN_WHATSAPP_PHONE,
-    reportData,
-    metaResponse,
-    forced: force,
-    reason: options.reason || "scheduled",
+    reason,
   });
 
-  console.log(`[REPORT] daily sent: ${key}`);
-  return {
-    sent: true,
-    skipped: false,
-    key,
-    metaResponse,
-  };
+  let reportData;
+  try {
+    reportData = await buildDailyReportData(targetDate);
+    const metaResponse = await sendDailyReportTemplate(
+      ADMIN_WHATSAPP_PHONE,
+      reportData,
+    );
+    await markSent("daily", key, {
+      date: key,
+      phone: ADMIN_WHATSAPP_PHONE,
+      reportData,
+      metaResponse,
+      forced: force,
+      reason,
+    });
+
+    console.log(`[REPORT] daily sent: ${key}`);
+    return { sent: true, skipped: false, key, metaResponse };
+  } catch (error) {
+    await markFailed("daily", key, error, {
+      date: key,
+      phone: ADMIN_WHATSAPP_PHONE,
+      reason,
+      reportData: reportData || null,
+    }).catch((logError) =>
+      console.error(
+        `[REPORT] could not persist failure for ${key}:`,
+        logError?.message || logError,
+      ),
+    );
+    console.error(`[REPORT] daily FAILED: ${key} (${reason})`, {
+      message: error?.message || String(error),
+      stack: error?.stack || null,
+      phone: ADMIN_WHATSAPP_PHONE,
+      reportData: reportData || null,
+    });
+    throw error;
+  }
 }
 
 async function sendMonthlyReport(year, monthIndex) {
@@ -814,26 +879,38 @@ function getCurrentMonthKeyInJerusalem() {
 }
 
 async function runMissedReportsCatchup() {
+  const todayKey = getTodayKeyInJerusalem();
+
+  const tryDaily = async (dateKey, reason) => {
+    try {
+      await sendDailyReport(
+        zonedDateTimeToUtc(dateKey, "12:00:00", REPORT_TIMEZONE),
+        { reason },
+      );
+    } catch (error) {
+      console.error(`[REPORT] catch-up attempt failed for ${dateKey}:`, error?.message || error);
+    }
+  };
+
+  // Scan a rolling window instead of checking only yesterday. This recovers
+  // every missed day after a multi-day outage/sleep. Each date is independent,
+  // so one failed WhatsApp request never prevents later dates from being tried.
+  const firstOffset = hasReachedDailySendTime() ? 0 : 1;
+  for (let offset = DAILY_CATCHUP_DAYS - 1; offset >= firstOffset; offset -= 1) {
+    const dateKey = shiftDateKey(todayKey, -offset);
+    try {
+      if (await alreadySent("daily", dateKey)) continue;
+      console.log(`[REPORT] catch-up daily send for ${dateKey}`);
+      await tryDaily(dateKey, offset === 0 ? "catchup_today" : "catchup_missed_day");
+    } catch (error) {
+      console.error(
+        `[REPORT] could not inspect/dispatch catch-up for ${dateKey}:`,
+        error?.message || error,
+      );
+    }
+  }
+
   try {
-    const todayKey = getTodayKeyInJerusalem();
-    const yesterdayKey = shiftDateKey(todayKey, -1);
-
-    // If the server was offline after the send time, deliver that day's report
-    // as soon as it is available again the following day.
-    if (!(await alreadySent("daily", yesterdayKey))) {
-      console.log(`[REPORT] catch-up daily send for ${yesterdayKey}`);
-      await sendDailyReport(
-        zonedDateTimeToUtc(yesterdayKey, "12:00:00", REPORT_TIMEZONE),
-      );
-    }
-
-    if (hasReachedDailySendTime() && !(await alreadySent("daily", todayKey))) {
-      console.log(`[REPORT] catch-up daily send for ${todayKey}`);
-      await sendDailyReport(
-        zonedDateTimeToUtc(todayKey, "12:00:00", REPORT_TIMEZONE),
-      );
-    }
-
     const monthInfo = getCurrentMonthKeyInJerusalem();
     const now = getJerusalemNowParts();
     const todayForMonthCheck = new Date(monthInfo.year, monthInfo.monthIndex, now.day, 12, 0, 0, 0);
@@ -842,7 +919,7 @@ async function runMissedReportsCatchup() {
       await sendMonthlyReport(monthInfo.year, monthInfo.monthIndex);
     }
   } catch (err) {
-    console.error("runMissedReportsCatchup error:", err.message);
+    console.error("[REPORT] monthly catch-up error:", err?.message || err);
   }
 }
 
@@ -874,8 +951,6 @@ async function startReportScheduler() {
     console.log("ℹ️ report scheduler already running");
     return;
   }
-
-  await safelyRunMissedReportsCatchup();
 
   console.log("✅ report scheduler started");
 
@@ -915,6 +990,12 @@ async function startReportScheduler() {
       }
     },
     { timezone: REPORT_TIMEZONE },
+  );
+
+  // Register recurring jobs before network/database catch-up work so a slow
+  // WhatsApp call cannot make the process miss the scheduled minute.
+  void safelyRunMissedReportsCatchup().catch((error) =>
+    console.error("[REPORT] startup catch-up failed:", error?.message || error),
   );
 }
 

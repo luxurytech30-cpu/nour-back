@@ -18,6 +18,8 @@ const { zonedDateTimeToUtc } = require("../src/utils/timeZone");
 const availabilityRoutes = require("../src/routes/availability.routes");
 const appointmentRoutes = require("../src/routes/appointments");
 const { buildAdminPushPayload } = require("../src/utils/sendPushToAdmins");
+const Customer = require("../src/models/Customer");
+const ReportDispatchLog = require("../src/models/ReportDispatchLog");
 
 function run(name, fn) {
   try {
@@ -364,6 +366,20 @@ run("admin push payload produces one controlled app notification", () => {
   assert.equal(payload.data.title, "New appointment");
   assert.equal(payload.data.body, "Customer at 12:00");
   assert.equal(payload.data.appointmentId, "appointment-1");
+});
+
+run("customer blocking fields are persistent database fields", () => {
+  assert.ok(Customer.schema.path("isBlocked"));
+  assert.ok(Customer.schema.path("blockReason"));
+  assert.ok(Customer.schema.path("blockedAt"));
+  assert.ok(Customer.schema.path("blockedByUserId"));
+});
+
+run("daily report failures retain status and error details", () => {
+  assert.ok(ReportDispatchLog.schema.path("status"));
+  assert.ok(ReportDispatchLog.schema.path("attemptCount"));
+  assert.ok(ReportDispatchLog.schema.path("lastAttemptAt"));
+  assert.ok(ReportDispatchLog.schema.path("lastError"));
 });
 
 run("availability starts at custom manual appointment end time", () => {
