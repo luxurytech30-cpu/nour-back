@@ -6,9 +6,14 @@ function getSafeTimeZone(timeZone) {
     : DEFAULT_TIME_ZONE;
 }
 
+const zonedFormatters = new Map();
+
 function getZonedParts(dateInput, timeZone = DEFAULT_TIME_ZONE) {
   const date = new Date(dateInput);
-  const formatter = new Intl.DateTimeFormat("en-CA", {
+  const zone = getSafeTimeZone(timeZone);
+  let formatter = zonedFormatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: getSafeTimeZone(timeZone),
     year: "numeric",
     month: "2-digit",
@@ -17,7 +22,10 @@ function getZonedParts(dateInput, timeZone = DEFAULT_TIME_ZONE) {
     minute: "2-digit",
     second: "2-digit",
     hourCycle: "h23",
-  });
+    });
+    if (zonedFormatters.size >= 50) zonedFormatters.clear();
+    zonedFormatters.set(zone, formatter);
+  }
 
   const parts = {};
   for (const part of formatter.formatToParts(date)) {

@@ -399,3 +399,23 @@ run("availability starts at custom manual appointment end time", () => {
 if (process.exitCode) {
   process.exit(process.exitCode);
 }
+
+const { validateBookingPolicy } = require('../src/utils/bookingPolicy');
+run('booking notice accepts exact boundary and rejects earlier slots', () => {
+ const barber = {minimumBookingNoticeHours:4,bookingDaysAhead:7,timezone:'Asia/Jerusalem'}, now=new Date('2026-10-12T08:00:00Z');
+ assert.equal(validateBookingPolicy(barber,'2026-10-12T11:59:59Z',now).ok,false);
+ assert.equal(validateBookingPolicy(barber,'2026-10-12T12:00:00Z',now).ok,true);
+});
+run('each barber has an independent booking horizon in local calendar days', () => {
+ const now=new Date('2026-10-12T08:00:00Z'), start='2026-10-18T08:00:00Z';
+ assert.equal(validateBookingPolicy({bookingDaysAhead:5},start,now).ok,false);
+ assert.equal(validateBookingPolicy({bookingDaysAhead:7},start,now).ok,true);
+ assert.equal(validateBookingPolicy({bookingDaysAhead:5},'2026-10-17T20:59:59Z',now).ok,true);
+ assert.equal(validateBookingPolicy({bookingDaysAhead:5},'2026-10-17T21:00:00Z',now).ok,false);
+});
+run('booking defaults retain five days and reject past times', () => {
+ const now=new Date('2026-10-12T08:00:00Z');
+ assert.equal(validateBookingPolicy({},'2026-10-12T07:00:00Z',now).ok,false);
+ assert.equal(validateBookingPolicy({},'2026-10-17T08:00:00Z',now).ok,true);
+ assert.equal(validateBookingPolicy({},'2026-10-18T08:00:00Z',now).ok,false);
+});

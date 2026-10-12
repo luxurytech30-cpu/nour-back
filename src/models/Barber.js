@@ -48,6 +48,8 @@ const BarberSchema = new mongoose.Schema(
 
     // new
     timezone: { type: String, default: "Asia/Jerusalem" },
+    bookingDaysAhead: { type: Number, default: 5, min: 1, max: 365 },
+    minimumBookingNoticeHours: { type: Number, default: 0, min: 0, max: 8760 },
     slotMinutes: { type: Number, default: 30 },
 
     weeklyHours: { type: Map, of: [TimeRangeSchema], default: {} }, // "0".."6"

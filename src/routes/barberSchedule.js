@@ -108,6 +108,8 @@ router.get("/:barberId", async (req, res) => {
         barberId: b._id,
         timezone: b.timezone,
         slotMinutes: b.slotMinutes,
+        bookingDaysAhead: b.bookingDaysAhead ?? 5,
+        minimumBookingNoticeHours: b.minimumBookingNoticeHours ?? 0,
         weeklyHours: b.weeklyHours || {},
         weeklyBreaks: b.weeklyBreaks || {},
         overrides: b.overrides || [],
@@ -176,6 +178,17 @@ router.put(
       const weeklyBreaks = normalizeMap(req.body.weeklyBreaks || {});
       const slotMinutes = Number(req.body.slotMinutes || 30);
       const timezone = String(req.body.timezone || "Asia/Jerusalem");
+      const bookingPolicy = {};
+      if ('bookingDaysAhead' in req.body) {
+        const n = Number(req.body.bookingDaysAhead);
+        if (!Number.isInteger(n) || n < 1 || n > 365) return res.status(400).json(fail('Booking days must be between 1 and 365'));
+        bookingPolicy.bookingDaysAhead = n;
+      }
+      if ('minimumBookingNoticeHours' in req.body) {
+        const n = Number(req.body.minimumBookingNoticeHours);
+        if (!Number.isFinite(n) || n < 0 || n > 8760) return res.status(400).json(fail('Notice hours must be between 0 and 8760'));
+        bookingPolicy.minimumBookingNoticeHours = n;
+      }
 
       if (!Number.isFinite(slotMinutes) || slotMinutes <= 0) {
         return res
@@ -189,6 +202,7 @@ router.put(
           $set: {
             weeklyHours,
             weeklyBreaks,
+            ...bookingPolicy,
             slotMinutes,
             timezone,
           },

@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const crypto = require("crypto");
 const Appointment = require("../models/Appointment");
+const {validateBookingPolicy}=require("../utils/bookingPolicy");
 const Barber = require("../models/Barber");
 const Customer = require("../models/Customer");
 const BarberBookingLock = require("../models/BarberBookingLock");
@@ -319,7 +320,7 @@ function canClientManageAppointment(appointment) {
 function buildDayRange(date) {
   return buildZonedDayRange(date);
 }
-async function validateBarberScheduleOrFail(barberId, startAt, endAt) {
+async function validateBarberScheduleOrFail(barberId, startAt, endAt, enforcePolicy = true) {
   const barber = await Barber.findById(barberId).lean();
 
   console.log("=== validateBarberScheduleOrFail ===");
@@ -342,6 +343,10 @@ async function validateBarberScheduleOrFail(barberId, startAt, endAt) {
   console.log("barber weeklyBreaks:", barber.weeklyBreaks);
   console.log("barber breaks:", barber.breaks);
 
+  if (enforcePolicy) {
+    const policy = validateBookingPolicy(barber, startAt);
+    if (!policy.ok) return {ok:false,status:400,message:policy.message};
+  }
   const scheduleCheck = validateAppointmentAgainstSchedule(
     barber,
     new Date(startAt),
@@ -845,6 +850,7 @@ router.post("/", optionalAuth, async (req, res) => {
         finalBarberId,
         s,
         e,
+        !admin,
       );
 
       console.log("scheduleCheck result:", scheduleCheck);

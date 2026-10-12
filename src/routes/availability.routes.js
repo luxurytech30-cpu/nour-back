@@ -1,4 +1,6 @@
 const router = require("express").Router();
+const {validateBookingPolicy}=require("../utils/bookingPolicy");
+const {zonedDateTimeToUtc}=require("../utils/timeZone");
 const Barber = require("../models/Barber");
 const Appointment = require("../models/Appointment");
 const { resolveBarberServiceSelection } = require("../utils/barberServices");
@@ -129,7 +131,8 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
     ...bookedRanges,
   ]);
 
-  const slots = makeSlots(freeRanges, reservationMinutes, slotMinutes);
+  const now = new Date();
+  const slots = makeSlots(freeRanges, reservationMinutes, slotMinutes).filter(slot => validateBookingPolicy(barber, zonedDateTimeToUtc(date, slot.start, timeZone), now).ok);
 
   return {
     barberId: String(barber._id),
