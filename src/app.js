@@ -52,7 +52,12 @@ const allowedOrigins = [
 //     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 //   }),
 // );
-app.use(cors());
+app.use(require("./middleware/performance").requestPerformance);
+app.use(cors({ maxAge: 600, exposedHeaders: ["Server-Timing"] }));
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  next();
+});
 // app.use((req, res, next) => {
 //   console.log("ORIGIN:", req.headers.origin);
 //   console.log("COOKIE:", req.headers.cookie);

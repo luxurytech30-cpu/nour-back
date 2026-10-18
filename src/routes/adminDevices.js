@@ -31,18 +31,6 @@ router.post("/register", requireAuth, async (req, res) => {
       resolvedBarberId ||
       (mongoose.isValidObjectId(bodyBarberId) ? bodyBarberId : null);
 
-    console.log("ADMIN DEVICE REGISTER:", {
-      userId: userId ? String(userId) : null,
-      username: currentUser.username || null,
-      userBarberId: currentUser.barberId ? String(currentUser.barberId) : null,
-      bodyBarberId,
-      resolvedBarberId: resolvedBarberId ? String(resolvedBarberId) : null,
-      targetBarberId: targetBarberId ? String(targetBarberId) : null,
-      isMainAdmin: !!currentUser.isMainAdmin,
-      tokenPreview: token ? `${token.slice(0, 20)}...` : null,
-      platform,
-    });
-
     const doc = await AdminDevice.findOneAndUpdate(
       { token },
       {
@@ -63,15 +51,6 @@ router.post("/register", requireAuth, async (req, res) => {
         setDefaultsOnInsert: true,
       },
     );
-
-    console.log("ADMIN DEVICE SAVED:", {
-      deviceId: String(doc._id),
-      userId: doc.userId ? String(doc.userId) : null,
-      barberId: doc.barberId ? String(doc.barberId) : null,
-      enabled: doc.enabled,
-      tokenPreview: doc.token ? `${doc.token.slice(0, 20)}...` : null,
-      updatedAt: doc.updatedAt,
-    });
 
     res.json({ ok: true, doc });
   } catch (error) {

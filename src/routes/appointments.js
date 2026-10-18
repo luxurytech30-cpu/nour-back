@@ -34,8 +34,6 @@ const {
 } = require("../utils/appointmentRules");
 const { buildZonedDayRange, zonedDateTimeToUtc } = require("../utils/timeZone");
 
-console.log("✅ appointments routes file loaded");
-
 const isAdmin = (req) => req.user?.role === "admin";
 const ADMIN_WHATSAPP_PHONE = process.env.ADMIN_WHATSAPP_PHONE || "0543596761";
 
@@ -323,25 +321,10 @@ function buildDayRange(date) {
 async function validateBarberScheduleOrFail(barberId, startAt, endAt, enforcePolicy = true) {
   const barber = await Barber.findById(barberId).lean();
 
-  console.log("=== validateBarberScheduleOrFail ===");
-  console.log("barberId:", barberId);
-  console.log("startAt arg:", startAt);
-  console.log("endAt arg:", endAt);
-  console.log("startAt iso:", new Date(startAt).toISOString());
-  console.log("endAt iso:", new Date(endAt).toISOString());
-  console.log("barber found:", !!barber);
-
   if (!barber) {
-    console.log("validateBarberScheduleOrFail -> Barber not found");
+
     return { ok: false, status: 404, message: "Barber not found" };
   }
-
-  console.log("barber weeklyHours:", barber.weeklyHours);
-  console.log("barber hours:", barber.hours);
-  console.log("barber dateOverrides:", barber.dateOverrides);
-  console.log("barber overrides:", barber.overrides);
-  console.log("barber weeklyBreaks:", barber.weeklyBreaks);
-  console.log("barber breaks:", barber.breaks);
 
   if (enforcePolicy) {
     const policy = validateBookingPolicy(barber, startAt);
@@ -352,8 +335,6 @@ async function validateBarberScheduleOrFail(barberId, startAt, endAt, enforcePol
     new Date(startAt),
     new Date(endAt),
   );
-
-  console.log("validateAppointmentAgainstSchedule result:", scheduleCheck);
 
   if (!scheduleCheck.ok) {
     return { ok: false, status: 400, message: scheduleCheck.message };
@@ -370,15 +351,7 @@ async function findOverlap({ barberId, startAt, endAt, excludeId = null }) {
     excludeId,
   });
 
-  console.log("=== findOverlap ===");
-  console.log("barberId:", barberId);
-  console.log("startAt:", startAt);
-  console.log("endAt:", endAt);
-  console.log("BLOCKING_STATUSES:", BLOCKING_BARBER_STATUSES);
-  console.log("query:", query);
-
   const overlap = await Appointment.findOne(query).lean();
-  console.log("overlap found:", overlap);
 
   return overlap;
 }
@@ -640,7 +613,16 @@ async function notifyAppointmentDeleted(appointment) {
 router.get("/", requireAuth, async (req, res) => {
   try {
     const q = {};
-    const { barberId, date, status } = req.query;
+    const { barberId, date, status, from, to } = req.query;
+    if (from || to) {
+      const validDate = value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+        !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+      if (!validDate(from) || !validDate(to) || from > to ||
+          Date.parse(to) - Date.parse(from) > 62 * 86400000) {
+        return res.status(400).json({ message: "Invalid appointment date range (maximum 62 days)" });
+      }
+      q.startAt = { $gte: buildDayRange(from).dayStart, $lte: buildDayRange(to).dayEnd };
+    }
 
     if (barberId) q.barberId = barberId;
     if (status) q.status = status;
@@ -665,6 +647,7 @@ router.get("/", requireAuth, async (req, res) => {
     }
 
     const list = await Appointment.find(q)
+      .select("barberId startAt endAt status notes customerName phone serviceId service servicePrice serviceDurationMin bookingCode manageToken")
       .sort({ startAt: 1 })
       .populate("barberId", "name")
       .lean();
@@ -812,25 +795,7 @@ router.post("/", optionalAuth, async (req, res) => {
 
     const s = new Date(resolvedService.startAt);
     const e = new Date(resolvedService.endAt);
-    console.log("=== POST /api/appointments ===");
-    console.log("raw body:", req.body);
-    console.log("finalBarberId:", finalBarberId);
-    console.log("finalStartAt raw:", finalStartAt);
-    console.log("finalEndAt raw:", finalEndAt);
-    console.log("parsed start date:", s);
-    console.log("parsed end date:", e);
-    console.log("start iso:", s.toISOString());
-    console.log("end iso:", e.toISOString());
-    console.log("start toString:", s.toString());
-    console.log("end toString:", e.toString());
-    console.log("start utc:", {
-      hour: s.getUTCHours(),
-      minute: s.getUTCMinutes(),
-    });
-    console.log("start local/server:", {
-      hour: s.getHours(),
-      minute: s.getMinutes(),
-    });
+
     if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) {
       return res.status(400).json({ message: "Invalid date format" });
     }
@@ -839,12 +804,6 @@ router.post("/", optionalAuth, async (req, res) => {
       return res.status(400).json({ message: "Invalid time range" });
     }
 
-    console.log("about to validate schedule", {
-      barberId: finalBarberId,
-      startIso: s.toISOString(),
-      endIso: e.toISOString(),
-    });
-
     const appointment = await withBarberLocks([finalBarberId], async () => {
       const scheduleCheck = await validateBarberScheduleOrFail(
         finalBarberId,
@@ -852,8 +811,6 @@ router.post("/", optionalAuth, async (req, res) => {
         e,
         !admin,
       );
-
-      console.log("scheduleCheck result:", scheduleCheck);
 
       if (!scheduleCheck.ok) {
         throw createHttpError(scheduleCheck.status, scheduleCheck.message);
@@ -877,10 +834,6 @@ router.post("/", optionalAuth, async (req, res) => {
           now: new Date(),
           statuses: BLOCKING_CUSTOMER_STATUSES,
         });
-
-        console.log("=== existingActiveAppointmentQuery ===");
-        console.log("ACTIVE_CUSTOMER_STATUSES:", BLOCKING_CUSTOMER_STATUSES);
-        console.log("query before $or fill:", existingActiveAppointmentQuery);
 
         if (!existingActiveAppointmentQuery.$or.length) {
           throw createHttpError(400, "Missing customer identity");

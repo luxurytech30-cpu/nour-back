@@ -40,13 +40,13 @@ function normalizeBarberServicesInput(rawItems = []) {
     .filter(Boolean);
 }
 
-async function hydrateBarberServices(rawItems = []) {
+async function hydrateBarberServices(rawItems = [], catalogMap = null) {
   const items = normalizeBarberServicesInput(rawItems);
   if (!items.length) return [];
 
   const serviceIds = items.map((item) => item.serviceId);
-  const catalog = await Service.find({ _id: { $in: serviceIds } }).lean();
-  const serviceMap = new Map(catalog.map((item) => [String(item._id), item]));
+  const catalog = catalogMap ? [] : await Service.find({ _id: { $in: serviceIds } }).lean();
+  const serviceMap = catalogMap || new Map(catalog.map((item) => [String(item._id), item]));
 
   return items
     .map((item) => {

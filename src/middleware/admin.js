@@ -17,14 +17,17 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-async function getMainAdminStatusForUser(user) {
+async function getMainAdminStatusForUser(user, { currentUser, resolvedBarberId } = {}) {
   if (!user || user.role !== "admin") return false;
 
-  const dbUser = user._id ? await User.findById(user._id).lean() : null;
+  // currentUser is only supplied by callers that have just read it from MongoDB.
+  const dbUser = currentUser || (user._id ? await User.findById(user._id).lean() : null);
   const sourceUser = dbUser || user;
   if (sourceUser.isMainAdmin === true) return true;
 
-  const barberId = await resolveUserBarberId(sourceUser);
+  const barberId = resolvedBarberId !== undefined
+    ? resolvedBarberId
+    : await resolveUserBarberId(sourceUser);
 
   if (!barberId) return false;
 

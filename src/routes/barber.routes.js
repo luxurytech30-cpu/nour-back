@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const Barber = require("../models/Barber");
 const User = require("../models/User");
+const Service = require("../models/Service");
 const {
   requireAdmin,
   requireMainAdmin,
@@ -111,13 +112,13 @@ function pickBody(req) {
   return b;
 }
 
-async function serializeBarber(barber) {
+async function serializeBarber(barber, catalogMap = null) {
   if (!barber) return null;
   const plain = typeof barber.toObject === "function" ? barber.toObject() : barber;
 
   return {
     ...plain,
-    barberServices: await hydrateBarberServices(plain.barberServices || []),
+    barberServices: await hydrateBarberServices(plain.barberServices || [], catalogMap),
   };
 }
 
@@ -152,9 +153,14 @@ router.get("/", async (req, res) => {
       .lean();
 
     const barberIds = list.map((b) => b._id);
-    const linkedUsers = await User.find({ barberId: { $in: barberIds } })
-      .select("_id username phone role barberId isMainAdmin")
-      .lean();
+    const serviceIds = [...new Set(list.flatMap(b =>
+      normalizeBarberServicesInput(b.barberServices || []).map(s => s.serviceId)))];
+    const [linkedUsers, catalog] = await Promise.all([
+      User.find({ barberId: { $in: barberIds } })
+        .select("_id username phone role barberId isMainAdmin").lean(),
+      Service.find({ _id: { $in: serviceIds } }).lean(),
+    ]);
+    const catalogMap = new Map(catalog.map(s => [String(s._id), s]));
 
     const userMap = new Map(linkedUsers.map((u) => [String(u.barberId), u]));
 
@@ -162,7 +168,7 @@ router.get("/", async (req, res) => {
       list.map(async (barber) => {
         const linkedUser = userMap.get(String(barber._id));
         return {
-          ...(await serializeBarber(barber)),
+          ...(await serializeBarber(barber, catalogMap)),
           linkedUser: linkedUser
             ? {
                 ...linkedUser,

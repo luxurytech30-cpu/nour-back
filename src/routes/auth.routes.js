@@ -10,7 +10,7 @@ async function buildAuthUser(user) {
   const isMainAdmin = await getMainAdminStatusForUser({
     ...plain,
     barberId,
-  });
+  }, { currentUser: plain, resolvedBarberId: barberId });
 
   return {
     _id: String(user._id),

@@ -37,6 +37,8 @@ const CustomerSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+CustomerSchema.index({ updatedAt: -1 });
+
 CustomerSchema.index({ name: "text", phone: "text", normalizedPhone: "text" });
 CustomerSchema.index(
   { normalizedName: 1, normalizedPhone: 1 },

@@ -54,7 +54,8 @@ router.get("/authorization", async (req, res) => {
 router.get("/", requireAuth, requireAdmin, async (req, res) => {
   try {
     const q = String(req.query.q || "").trim();
-    const limit = Math.min(Number(req.query.limit || 500), 1000);
+    const requestedLimit = Number(req.query.limit || 500);
+    const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(Math.floor(requestedLimit), 1000)) : 500;
     const filter = {};
     if (req.query.blocked === "true") filter.isBlocked = true;
     if (req.query.blocked === "false") filter.isBlocked = { $ne: true };
@@ -62,7 +63,7 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
     if (q) {
       const normalized = normalizeCustomerPhone(q);
       filter.$or = [
-        { name: { $regex: q, $options: "i" } },
+        { name: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" } },
         { phone: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") } },
       ];
 
@@ -72,6 +73,7 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
     }
 
     const customers = await Customer.find(filter)
+      .select("name normalizedName phone normalizedPhone trusted source isBlocked blockReason blockedAt")
       .sort({ updatedAt: -1 })
       .limit(limit)
       .lean();
