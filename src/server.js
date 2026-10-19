@@ -1,3 +1,4 @@
+const { backgroundJobsEnabled } = require("./config/backgroundJobs");
 const app = require("./app");
 const http = require("http");
 const { connectDB } = require("./config/db");
@@ -16,7 +17,11 @@ initializeRealtime(server);
 
   server.listen(port, async () => {
     console.log(`Server running on ${port}`);
-    await startReportScheduler();
-    startCustomerReminderScheduler();
+    if (backgroundJobsEnabled()) {
+      await startReportScheduler();
+      startCustomerReminderScheduler();
+    } else {
+      console.log("Background jobs disabled on this instance (HTTP and Socket.IO active)");
+    }
   });
 })();

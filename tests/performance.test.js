@@ -88,7 +88,8 @@ test('performance monitoring counts parallel database commands and emits no requ
   const prior=process.env.PERF_LOG_ALL; process.env.PERF_LOG_ALL='true';
   t.after(()=>{if(prior===undefined)delete process.env.PERF_LOG_ALL;else process.env.PERF_LOG_ALL=prior;});
   requestPerformance(req,res,()=>{
-    client.emit('commandStarted',{requestId:1,command:{secret:'never log this'}});
+    client.emit('commandStarted',{requestId:1,commandName:'find',command:{find:'customers',filter:{secret:'never log this'}}});
+    client.emit('connectionCheckedOut',{durationMS:7,address:'private-host'});
     client.emit('commandStarted',{requestId:2});
     client.emit('commandSucceeded',{requestId:1});
     client.emit('commandFailed',{requestId:2,failure:new Error('private detail')});
@@ -96,6 +97,8 @@ test('performance monitoring counts parallel database commands and emits no requ
   });
   assert.equal(logs.length,1);assert.equal(logs[0].dbOperations,2);assert.equal(logs[0].dbErrors,1);
   assert.equal(logs[0].route,'/api/appointments:/:id');
+  assert.equal(logs[0].poolWaitMs,7);assert.equal(logs[0].dbBreakdown['customers:find'].count,1);
+  assert.match(headers['Server-Timing'],/mongo_customers_find;dur=/);
   assert.ok(!JSON.stringify(logs).includes('private'));assert.match(headers['Server-Timing'],/dbops;desc="2"/);
 });
 
@@ -112,4 +115,85 @@ test('/me reuses its authoritative user read and returns no password', async t =
   await handler({headers:{authorization:`Bearer ${token}`}},{json:value=>{result=value;}});
   assert.equal(userReads,1);assert.equal(barberReads,1);
   assert.equal(result.user.isMainAdmin,true);assert.equal(result.user.password,undefined);
+});
+
+test('public barber catalog uses one aggregation and no linked user reads; admin list still requires auth', async t => {
+  const router=require('../src/routes/barber.routes');
+  const handler=router.stack.find(layer=>layer.route?.path==='/'&&layer.route.methods.get).route.stack.at(-1).handle;
+  let pipeline;
+  t.mock.method(Barber,'aggregate',async stages=>{pipeline=stages;return [{_id:ids.barber,name:'Barber',barberServices:[{serviceId:ids.service,price:60,durationMin:30}],serviceCatalog:[{_id:ids.service,name:'Haircut',price:50,durationMin:25}]}];});
+  t.mock.method(User,'find',()=>{throw new Error('public path must not query accounts');});
+  t.mock.method(Service,'find',()=>{throw new Error('catalog already joined');});
+  let result,status=200;
+  const res={headersSent:false,json:value=>{result=value;res.headersSent=true;},status:code=>{status=code;return res;}};
+  await handler({query:{activeOnly:'true'}},res);
+  assert.equal(result[0].barberServices[0].service.name,'Haircut');
+  assert.equal(result[0].linkedUser,undefined);assert.equal(result[0].serviceCatalog,undefined);
+  assert.deepEqual(pipeline[0],{$match:{isActive:true}});
+  assert.equal(pipeline[2].$lookup.foreignField,'_id');
+  await handler({query:{all:'true'},headers:{}},res);
+  assert.equal(status,401);
+});
+
+test('actual barber locks serialize same-barber conflicts while allowing other barbers concurrently', async t => {
+  const Lock=require('../src/models/BarberBookingLock');
+  const locks=new Map(),bookings=[];
+  t.mock.method(Lock,'create',async doc=>{
+    if(locks.has(doc.barberId)){const error=new Error('duplicate');error.code=11000;throw error;}
+    locks.set(doc.barberId,doc);return doc;
+  });
+  t.mock.method(Lock,'deleteOne',async filter=>{
+    const lock=locks.get(String(filter.barberId));
+    if(lock && (filter.ownerToken===lock.ownerToken || filter.expiresAt?.$lte>=lock.expiresAt))locks.delete(String(filter.barberId));
+    return {deletedCount:1};
+  });
+  t.mock.method(Appointment,'findOne',filter=>({lean:async()=>bookings.find(b=>String(b.barberId)===String(filter.barberId)&&b.startAt<filter.startAt.$lt&&b.endAt>filter.endAt.$gt)||null}));
+  const {withBarberLocks,findOverlap}=appointments._private;
+  const startAt=new Date('2030-10-19T10:00:00Z'),endAt=new Date('2030-10-19T10:30:00Z');
+  async function book(barberId){return withBarberLocks([barberId],async()=>{
+    if(await findOverlap({barberId,startAt,endAt})){const e=new Error('Conflict');e.status=409;throw e;}
+    await new Promise(resolve=>setTimeout(resolve,10));bookings.push({barberId,startAt,endAt});return 'booked';
+  });}
+  const same=await Promise.allSettled([book(ids.barber),book(ids.barber)]);
+  assert.equal(same.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(same.find(r=>r.status==='rejected').reason.status,409);
+  assert.equal(locks.size,0);
+  const distinct=await Promise.allSettled([book('507f1f77bcf86cd799439021'),book('507f1f77bcf86cd799439022')]);
+  assert.ok(distinct.every(r=>r.status==='fulfilled'));
+  await Promise.all([
+    withBarberLocks([ids.barber,'507f1f77bcf86cd799439021'],async()=>{}),
+    withBarberLocks(['507f1f77bcf86cd799439021',ids.barber],async()=>{}),
+  ]);
+  assert.equal(locks.size,0);
+});
+
+test('parallel public booking preparation still rejects a blocked customer before acquiring locks or inserting', async t => {
+  const Customer=require('../src/models/Customer'), Lock=require('../src/models/BarberBookingLock');
+  const handler=appointments.stack.find(l=>l.route?.path==='/'&&l.route.methods.post).route.stack.at(-1).handle;
+  let serviceStarted=false, customerStarted=false;
+  let releaseService;
+  const ready=new Promise(resolve=>{releaseService=resolve;});
+  t.mock.method(Barber,'findById',()=>{serviceStarted=true;return {lean:async()=>{await ready;return {_id:ids.barber,barberServices:[]};}};});
+  t.mock.method(Service,'findById',()=>({lean:async()=>({_id:ids.service,name:'Haircut',durationMin:30,price:50})}));
+  t.mock.method(Customer,'findOne',()=>({select(){return this;},lean:async()=>{customerStarted=true;assert.equal(serviceStarted,true);releaseService();return {isBlocked:true};}}));
+  t.mock.method(Lock,'create',()=>{throw new Error('blocked customer reached booking lock');});
+  t.mock.method(Appointment,'create',()=>{throw new Error('blocked customer reached insert');});
+  t.mock.method(console,'error',()=>{});
+  let status=200;const res={status:code=>{status=code;return res;},json:()=>{}};
+  await handler({body:{barberId:ids.barber,startAt:'2030-10-19T10:00:00Z',serviceId:ids.service,customerName:'Fixture',phone:'0500000000'}},res);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(customerStarted,true);assert.equal(status,403);
+});
+
+test('customer count endpoint returns only a count and preserves authentication and admin authorization', async t => {
+  const Customer=require('../src/models/Customer');
+  const routes=require('../src/routes/customers.routes');
+  t.mock.method(Customer,'countDocuments',()=>({hint:async index=>{assert.equal(index,'_id_');return 1234;}}));
+  const prior=process.env.JWT_SECRET;process.env.JWT_SECRET='performance-test-secret';
+  t.after(()=>{if(prior===undefined)delete process.env.JWT_SECRET;else process.env.JWT_SECRET=prior;});
+  const admin=await serve(t,routes,{_id:ids.user,role:'admin'});
+  assert.deepEqual((await admin('/count')).body,{count:1234});
+  assert.equal((await admin('/count',false)).status,401);
+  const user=await serve(t,routes,{_id:ids.user,role:'user'});
+  assert.equal((await user('/count')).status,403);
 });

@@ -148,6 +148,19 @@ router.get("/", async (req, res) => {
       }
     }
 
+    if (!all) {
+      // Public callers need no linked login accounts. Join the small assigned
+      // service catalog on MongoDB so this read requires one network round trip.
+      const list = await Barber.aggregate([
+        { $match: filter },
+        { $sort: { sortOrder: 1, createdAt: 1 } },
+        { $lookup: { from: Service.collection.name, localField: "barberServices.serviceId",
+          foreignField: "_id", as: "serviceCatalog" } },
+      ]);
+      const catalog = new Map(list.flatMap(b => b.serviceCatalog || []).map(s => [String(s._id), s]));
+      return res.json(await Promise.all(list.map(({ serviceCatalog, ...barber }) => serializeBarber(barber, catalog))));
+    }
+
     const list = await Barber.find(filter)
       .sort({ sortOrder: 1, createdAt: 1 })
       .lean();

@@ -51,6 +51,14 @@ router.get("/authorization", async (req, res) => {
   }
 });
 
+router.get("/count", requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    return res.json({ count: await Customer.countDocuments({}).hint("_id_") });
+  } catch (_error) {
+    return res.status(500).json({ message: "Failed to count customers" });
+  }
+});
+
 router.get("/", requireAuth, requireAdmin, async (req, res) => {
   try {
     const q = String(req.query.q || "").trim();

@@ -1,3 +1,4 @@
+const { backgroundJobsEnabled, jobsDisabledResult } = require("../config/backgroundJobs");
 const cron = require("node-cron");
 const Appointment = require("../models/Appointment");
 const Barber = require("../models/Barber");
@@ -75,6 +76,7 @@ async function buildReminderParams(appointment) {
 }
 
 async function sendDueCustomerReminders() {
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
   if (reminderRunInProgress) return;
   reminderRunInProgress = true;
 
@@ -93,6 +95,7 @@ async function sendDueCustomerReminders() {
       .lean();
 
     for (const appointment of appointments) {
+      if (!backgroundJobsEnabled()) return jobsDisabledResult();
       const startTime = new Date(appointment.startAt).getTime();
       const reminderForStartTime = appointment.customerReminderForStartAt
         ? new Date(appointment.customerReminderForStartAt).getTime()
@@ -115,6 +118,7 @@ async function sendDueCustomerReminders() {
       if (!shouldSendCustomerReminder(liveAppointment, now)) continue;
 
       const params = await buildReminderParams(liveAppointment);
+      if (!backgroundJobsEnabled()) return jobsDisabledResult();
       await sendReminderTemplate(liveAppointment.phone, params);
 
       await Appointment.updateOne(
@@ -139,6 +143,7 @@ async function sendDueCustomerReminders() {
 }
 
 function startCustomerReminderScheduler() {
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
   if (reminderJob) {
     console.log("Customer reminder scheduler already running");
     return;
@@ -159,6 +164,7 @@ function stopCustomerReminderScheduler() {
 }
 
 module.exports = {
+  getCustomerReminderSchedulerStatus: () => ({ running: !!reminderJob }),
   sendDueCustomerReminders,
   shouldSendCustomerReminder,
   startCustomerReminderScheduler,

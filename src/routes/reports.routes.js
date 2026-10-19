@@ -1,3 +1,4 @@
+const { backgroundJobsEnabled, jobsDisabledResult } = require("../config/backgroundJobs");
 const router = require("express").Router();
 const { requireAuth } = require("../middleware/auth");
 const {
@@ -9,13 +10,15 @@ const {
 } = require("../utils/reportScheduler");
 const ReportDispatchLog = require("../models/ReportDispatchLog");
 const { zonedDateTimeToUtc } = require("../utils/timeZone");
+const { getCustomerReminderSchedulerStatus } = require("../utils/customerReminderScheduler");
 
-console.log("XXXXX");
 router.get("/status", (req, res) => {
-  console.log("X");
   res.json({
     ok: true,
-    scheduler: getReportSchedulerStatus(),
+    scheduler: {
+      ...getReportSchedulerStatus(),
+      customerReminderRunning: getCustomerReminderSchedulerStatus().running,
+    },
   });
 });
 
@@ -24,12 +27,14 @@ router.get("/stop", (req, res) => {
   res.json({ ok: true, message: "Report scheduler stopped" });
 });
 
-router.get("/start", (req, res) => {
-  startReportScheduler();
+router.get("/start", async (req, res) => {
+  if (!backgroundJobsEnabled()) return res.status(503).json(jobsDisabledResult());
+  await startReportScheduler();
   res.json({ ok: true, message: "Report scheduler started" });
 });
 
 router.get("/daily", async (req, res) => {
+  if (!backgroundJobsEnabled()) return res.status(503).json(jobsDisabledResult());
   try {
     const force = req.query.force === "1" || req.query.force === "true";
     const date = typeof req.query.date === "string" ? req.query.date : "";
@@ -89,6 +94,7 @@ router.get("/daily/logs", async (req, res) => {
 });
 
 router.get("/monthly", async (_req, res) => {
+  if (!backgroundJobsEnabled()) return res.status(503).json(jobsDisabledResult());
   try {
     const now = new Date();
     await sendMonthlyReport(now.getFullYear(), now.getMonth());

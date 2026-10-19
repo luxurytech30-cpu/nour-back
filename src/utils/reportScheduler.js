@@ -1,3 +1,5 @@
+const { buildDailyReportPages } = require("./reportTemplate");
+const { backgroundJobsEnabled, jobsDisabledResult } = require("../config/backgroundJobs");
 // const cron = require("node-cron");
 // const Appointment = require("../models/Appointment");
 // const ReportDispatchLog = require("../models/ReportDispatchLog");
@@ -721,6 +723,7 @@ async function buildMonthlyReportData(year, monthIndex) {
 }
 
 async function sendDailyReport(targetDate = new Date(), options = {}) {
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
   const force = !!options.force;
   const key = getDateKeyInJerusalem(targetDate);
 
@@ -745,11 +748,31 @@ async function sendDailyReport(targetDate = new Date(), options = {}) {
 
   let reportData;
   try {
-    reportData = await buildDailyReportData(targetDate);
+    const previous = force ? null : await getDispatchLog("daily", key);
+    let delivery = previous?.delivery;
+    if (!delivery) {
+      reportData = await buildDailyReportData(targetDate);
+      delivery = { reportData, pages: buildDailyReportPages(reportData), sentPages: [] };
+      await ReportDispatchLog.updateOne({ type: "daily", key }, { $set: { delivery } });
+    } else {
+      reportData = delivery.reportData;
+    }
+    if (!backgroundJobsEnabled()) return jobsDisabledResult();
     const metaResponse = await sendDailyReportTemplate(
       ADMIN_WHATSAPP_PHONE,
       reportData,
+      {
+        pages: delivery.pages,
+        sentPages: delivery.sentPages,
+        onPageSent: async (index) => {
+          await ReportDispatchLog.updateOne(
+            { type: "daily", key },
+            { $addToSet: { "delivery.sentPages": index } },
+          );
+        },
+      },
     );
+    if (metaResponse?.skipped) return metaResponse;
     await markSent("daily", key, {
       date: key,
       phone: ADMIN_WHATSAPP_PHONE,
@@ -776,14 +799,14 @@ async function sendDailyReport(targetDate = new Date(), options = {}) {
     console.error(`[REPORT] daily FAILED: ${key} (${reason})`, {
       message: error?.message || String(error),
       stack: error?.stack || null,
-      phone: ADMIN_WHATSAPP_PHONE,
-      reportData: reportData || null,
+      // Do not log customer/phone or financial report contents.
     });
     throw error;
   }
 }
 
 async function sendMonthlyReport(year, monthIndex) {
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
   const key = `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
 
   if (await alreadySent("monthly", key)) {
@@ -792,6 +815,7 @@ async function sendMonthlyReport(year, monthIndex) {
   }
 
   const reportData = await buildMonthlyReportData(year, monthIndex);
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
   const metaResponse = await sendMonthlyReportTemplate(
     ADMIN_WHATSAPP_PHONE,
     reportData,
@@ -879,6 +903,7 @@ function getCurrentMonthKeyInJerusalem() {
 }
 
 async function runMissedReportsCatchup() {
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
   const todayKey = getTodayKeyInJerusalem();
 
   const tryDaily = async (dateKey, reason) => {
@@ -897,6 +922,7 @@ async function runMissedReportsCatchup() {
   // so one failed WhatsApp request never prevents later dates from being tried.
   const firstOffset = hasReachedDailySendTime() ? 0 : 1;
   for (let offset = DAILY_CATCHUP_DAYS - 1; offset >= firstOffset; offset -= 1) {
+    if (!backgroundJobsEnabled()) return jobsDisabledResult();
     const dateKey = shiftDateKey(todayKey, -offset);
     try {
       if (await alreadySent("daily", dateKey)) continue;
@@ -929,6 +955,7 @@ let retryJob = null;
 let catchupRunning = false;
 
 async function safelyRunMissedReportsCatchup() {
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
   if (catchupRunning) return;
   catchupRunning = true;
   try {
@@ -940,6 +967,7 @@ async function safelyRunMissedReportsCatchup() {
 
 function getReportSchedulerStatus() {
   return {
+    backgroundJobsEnabled: backgroundJobsEnabled(),
     dailyRunning: !!dailyJob,
     monthlyRunning: !!monthlyJob,
     retryRunning: !!retryJob,
@@ -947,6 +975,7 @@ function getReportSchedulerStatus() {
 }
 
 async function startReportScheduler() {
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
   if (dailyJob || monthlyJob || retryJob) {
     console.log("ℹ️ report scheduler already running");
     return;

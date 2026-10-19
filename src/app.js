@@ -54,8 +54,11 @@ const allowedOrigins = [
 // );
 app.use(require("./middleware/performance").requestPerformance);
 app.use(cors({ maxAge: 600, exposedHeaders: ["Server-Timing"] }));
-app.use("/api", (_req, res, next) => {
+app.use("/api", (req, res, next) => {
   res.setHeader("Cache-Control", "private, no-store");
+  if (allowedOrigins.includes(req.headers.origin)) {
+    res.setHeader("Timing-Allow-Origin", req.headers.origin);
+  }
   next();
 });
 // app.use((req, res, next) => {
@@ -88,7 +91,12 @@ app.use((req, res, next) => {
     const match = realtimeResourcesByRoute.find(([route]) =>
       req.path.startsWith(route),
     );
-    if (match) broadcastAdminChange(match[1]);
+    if (match) {
+      // Creating/editing an appointment can also upsert its customer record.
+      const resources = match[0] === "/api/appointments" && ["POST", "PATCH"].includes(req.method)
+        ? [...match[1], "customers"] : match[1];
+      broadcastAdminChange(resources);
+    }
   });
 
   return next();

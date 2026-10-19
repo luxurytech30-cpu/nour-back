@@ -1,3 +1,5 @@
+const { backgroundJobsEnabled, jobsDisabledResult } = require("../config/backgroundJobs");
+const { buildDailyReportPages, buildMonthlyReportParameters } = require("./reportTemplate");
 const axios = require("axios");
 
 // ── Green API (disabled) ──────────────────────────────────────────────────────
@@ -205,16 +207,13 @@ async function sendMonthlyReportTemplate(
   phone,
   { month, totalRevenue, norRevenue, tarakRevenue },
 ) {
-  return sendMetaTemplate(phone, "month_rep", [
-    month,
-    String(totalRevenue),
-    String(norRevenue),
-    String(tarakRevenue),
-  ]);
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
+  return sendMetaTemplate(phone, "month_rep", buildMonthlyReportParameters({ month, totalRevenue, norRevenue, tarakRevenue }));
 }
 
 // barbers: [{ name, count, revenue }, ...]
-async function sendDailyReportTemplate(phone, { date, barbers }) {
+async function sendDailyReportTemplate(phone, reportData, options = {}) {
+  if (!backgroundJobsEnabled()) return jobsDisabledResult();
   if (!META_WA_TOKEN || !META_WA_PHONE_NUMBER_ID) {
     throw new Error("Missing Meta WhatsApp credentials");
   }
@@ -224,46 +223,45 @@ async function sendDailyReportTemplate(phone, { date, barbers }) {
 
   const url = `https://graph.facebook.com/v23.0/${META_WA_PHONE_NUMBER_ID}/messages`;
 
-  const parameters = [
-    { type: "text", text: date },
-    ...barbers.flatMap((b) => [
-      { type: "text", text: b.name },
-      { type: "text", text: String(b.count) },
-      { type: "text", text: String(b.revenue) },
-    ]),
-  ];
-
-  try {
-    const { data } = await axios.post(
-      url,
-      {
-        messaging_product: "whatsapp",
-        to,
-        type: "template",
-        template: {
-          name: "month_report",
-          language: { code: "en" },
-          components: [{ type: "body", parameters }],
+  const pages = options.pages || buildDailyReportPages(reportData);
+  const messages = [];
+  for (const [index, parameters] of pages.entries()) {
+    if (options.sentPages?.includes(index)) continue;
+    if (!backgroundJobsEnabled()) return jobsDisabledResult();
+    try {
+      const { data } = await axios.post(
+        url,
+        {
+          messaging_product: "whatsapp",
+          to,
+          type: "template",
+          template: {
+            name: "month_report",
+            language: { code: "en" },
+            components: [{ type: "body", parameters }],
+          },
         },
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${META_WA_TOKEN}`,
-          "Content-Type": "application/json",
+        {
+          headers: {
+            Authorization: `Bearer ${META_WA_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          timeout: 15000,
         },
-        timeout: 15000,
-      },
-    );
+      );
 
-    return data;
-  } catch (err) {
-    const metaError = err?.response?.data?.error;
-    const message = metaError
-      ? `Meta API error ${metaError.code}: ${metaError.message} (${metaError.error_data?.details || ""})`
-      : err.message;
-    console.error("[Meta WA] sendDailyReportTemplate failed:", JSON.stringify(err?.response?.data || err.message));
-    throw new Error(message);
+      messages.push(...(data.messages || []));
+      await options.onPageSent?.(index, data);
+    } catch (err) {
+      const metaError = err?.response?.data?.error;
+      const message = metaError
+        ? `Meta API error ${metaError.code}: ${metaError.message} (${metaError.error_data?.details || ""})`
+        : err.message;
+      console.error("[Meta WA] daily report delivery failed", { code: metaError?.code || "transport_or_checkpoint", page: index + 1 });
+      throw new Error(message);
+    }
   }
+  return { messages, pageCount: pages.length };
 }
 
 async function sendBroadcastTemplate(phone, { message }) {

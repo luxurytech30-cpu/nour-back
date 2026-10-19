@@ -1,3 +1,4 @@
+const { backgroundJobsEnabled } = require("../config/backgroundJobs");
 // const Waitlist = require("../models/Waitlist");
 // const Barber = require("../models/Barber");
 // const Appointment = require("../models/Appointment");
@@ -442,6 +443,7 @@ async function notifyWaitlistOffer(item, barberId, date, matchedTime) {
 }
 
 async function processWaitlistForBarberDate(barberId, date) {
+  if (!backgroundJobsEnabled()) return null;
   await expireOldNotifiedItems(barberId, date);
 
   const waiting = await Waitlist.find({
@@ -453,6 +455,7 @@ async function processWaitlistForBarberDate(barberId, date) {
   if (!waiting.length) return null;
 
   for (const item of waiting) {
+    if (!backgroundJobsEnabled()) return null;
     const availability = await getAvailableSlotsForBarberDate(
       barberId,
       date,
@@ -492,6 +495,7 @@ async function processWaitlistForBarberDate(barberId, date) {
 
     await item.save();
 
+    if (!backgroundJobsEnabled()) return null;
     await notifyWaitlistOffer(item, barberId, date, matchedTime);
 
     console.log(

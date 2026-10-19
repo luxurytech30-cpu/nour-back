@@ -1,5 +1,7 @@
 const router = require("express").Router();
 const crypto = require("crypto");
+const { performance } = require("node:perf_hooks");
+const { recordStage } = require("../middleware/performance");
 const Appointment = require("../models/Appointment");
 const {validateBookingPolicy}=require("../utils/bookingPolicy");
 const Barber = require("../models/Barber");
@@ -119,9 +121,12 @@ async function withSingleBarberLock(barberId, work) {
     }
   }
 
+  recordStage("booking_lock_wait", Date.now() - startedAt);
+  const workStart = performance.now();
   try {
     return await work();
   } finally {
+    recordStage("booking_critical", performance.now() - workStart);
     await BarberBookingLock.deleteOne({
       barberId: normalizedBarberId,
       ownerToken,
@@ -762,30 +767,40 @@ router.post("/", optionalAuth, async (req, res) => {
     finalNormalizedPhone = normalizeCustomerPhone(finalPhone);
     finalPhone = toLocalCustomerPhone(finalPhone);
 
-    if (!admin || publicBookingRequest) {
-      const blockedCustomer = await Customer.findOne({
-        normalizedPhone: finalNormalizedPhone,
-        isBlocked: true,
-      })
-        .select("blockReason")
-        .lean();
-      if (blockedCustomer) {
-        throw createHttpError(
-          403,
-          blockedCustomer.blockReason
-            ? `לא ניתן לקבוע תור חדש. סיבה: ${blockedCustomer.blockReason}`
-            : "לא ניתן לקבוע תור חדש עבור לקוח זה. יש ליצור קשר עם העסק.",
-        );
-      }
-    }
-
-    const resolvedService = await resolveAppointmentServicePayload({
-      barberId: finalBarberId,
-      serviceId: finalServiceId || null,
-      serviceName: finalService,
-      startAt: finalStartAt,
-      endAt: finalEndAt,
-    });
+    // Independent reads only; locked conflict/insert checks remain ordered.
+    const prepareStart = performance.now();
+    const [serviceResult, customerResult] = await Promise.allSettled([
+      resolveAppointmentServicePayload({
+        barberId: finalBarberId,
+        serviceId: finalServiceId || null,
+        serviceName: finalService,
+        startAt: finalStartAt,
+        endAt: finalEndAt,
+      }),
+      (async () => {
+        if (!admin || publicBookingRequest) {
+          const blockedCustomer = await Customer.findOne({
+            normalizedPhone: finalNormalizedPhone,
+            isBlocked: true,
+          })
+            .select("blockReason")
+            .lean();
+          if (blockedCustomer) {
+            throw createHttpError(
+              403,
+              blockedCustomer.blockReason
+                ? `לא ניתן לקבוע תור חדש. סיבה: ${blockedCustomer.blockReason}`
+                : "לא ניתן לקבוע תור חדש עבור לקוח זה. יש ליצור קשר עם העסק.",
+            );
+          }
+        }
+      })(),
+    ]);
+    recordStage("booking_prepare", performance.now() - prepareStart);
+    // Preserve the former customer-denial precedence if both reads fail.
+    if (customerResult.status === "rejected") throw customerResult.reason;
+    if (serviceResult.status === "rejected") throw serviceResult.reason;
+    const resolvedService = serviceResult.value;
 
     finalServiceId = resolvedService.serviceId;
     finalService = resolvedService.serviceName;
@@ -1353,6 +1368,8 @@ router.delete("/:id/hard", requireAuth, async (req, res) => {
 });
 
 router._private = {
+  withBarberLocks,
+  findOverlap,
   formatAppointmentDateTime,
   getReservationMinutesForResolvedService,
 };
