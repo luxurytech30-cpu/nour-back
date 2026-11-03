@@ -115,15 +115,15 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
   const booked = await Appointment.find({
     barberId: barber._id,
     status: { $ne: "cancelled" },
-    startAt: { $gte: dayStart, $lte: dayEnd },
+    startAt: { $lte: dayEnd },
+    endAt: { $gt: dayStart },
   })
     .select("startAt endAt")
     .lean();
 
   const bookedRanges = booked.map((a) => {
-    const s = dateToZonedMinutes(a.startAt, timeZone);
-    const e = dateToZonedMinutes(a.endAt, timeZone);
-    return [s, e];
+    return [new Date(a.startAt) < dayStart ? 0 : dateToZonedMinutes(a.startAt, timeZone),
+      new Date(a.endAt) > dayEnd ? 1440 : dateToZonedMinutes(a.endAt, timeZone)];
   });
 
   const freeRanges = subtractRanges(openRanges, [
@@ -132,7 +132,7 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
   ]);
 
   const now = new Date();
-  const slots = makeSlots(freeRanges, reservationMinutes, slotMinutes).filter(slot => validateBookingPolicy(barber, zonedDateTimeToUtc(date, slot.start, timeZone), now).ok);
+  const slots = makeSlots(freeRanges, reservationMinutes, reservationMinutes).filter(slot => validateBookingPolicy(barber, zonedDateTimeToUtc(date, slot.start, timeZone), now).ok);
 
   return {
     barberId: String(barber._id),

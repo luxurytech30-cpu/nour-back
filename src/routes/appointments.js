@@ -775,7 +775,7 @@ router.post("/", optionalAuth, async (req, res) => {
         serviceId: finalServiceId || null,
         serviceName: finalService,
         startAt: finalStartAt,
-        endAt: finalEndAt,
+        endAt: admin ? finalEndAt : null,
       }),
       (async () => {
         if (!admin || publicBookingRequest) {
@@ -831,17 +831,13 @@ router.post("/", optionalAuth, async (req, res) => {
         throw createHttpError(scheduleCheck.status, scheduleCheck.message);
       }
 
+      // Every writer, including barbers/admins, must respect occupied intervals.
+      const overlap = await findOverlap({ barberId: finalBarberId, startAt: s, endAt: e });
+      if (overlap) {
+        throw createHttpError(409, "השעה הזו כבר נתפסה. בחר שעה אחרת.");
+      }
+
       if (!admin) {
-        const overlap = await findOverlap({
-          barberId: finalBarberId,
-          startAt: s,
-          endAt: e,
-        });
-
-        if (overlap) {
-          throw createHttpError(409, "השעה הזו כבר נתפסה. בחר שעה אחרת.");
-        }
-
         const existingActiveAppointmentQuery = buildCustomerFutureAppointmentQuery({
           customerId,
           phone: finalPhone,
@@ -1055,7 +1051,7 @@ router.patch("/public/:token", async (req, res) => {
       serviceId: serviceId ?? appointment.serviceId ?? null,
       serviceName: service ?? appointment.service ?? "",
       startAt: nextStartAt,
-      endAt: endAt ? nextEndAt : null,
+      endAt: null,
     });
 
     nextEndAt = new Date(resolvedService.endAt);
@@ -1172,6 +1168,9 @@ router.patch("/:id", requireAuth, async (req, res) => {
 
     const oldBarberId = appt.barberId;
     const oldStartAt = appt.startAt;
+    const oldDurationMs = new Date(appt.endAt) - new Date(appt.startAt);
+    const oldServiceId = appt.serviceId;
+    const oldServiceName = appt.service;
 
     const allowed = [
       "barberId",
@@ -1204,12 +1203,21 @@ router.patch("/:id", requireAuth, async (req, res) => {
     appt.endAt = new Date(appt.endAt);
 
     if (appt.status !== "cancelled") {
+      const selectionChanged = String(appt.barberId) !== String(oldBarberId) ||
+        String(appt.serviceId) !== String(oldServiceId) || appt.service !== oldServiceName;
+      const timeChanged = appt.startAt.getTime() !== new Date(oldStartAt).getTime();
+      let requestedEndAt = null;
+      if (admin && req.body.endAt) requestedEndAt = appt.endAt;
+      else if (!selectionChanged && (admin || !timeChanged)) {
+        // Metadata edits and barber moves preserve an existing manual duration.
+        requestedEndAt = new Date(appt.startAt.getTime() + oldDurationMs);
+      }
       const resolvedService = await resolveAppointmentServicePayload({
         barberId: appt.barberId,
         serviceId: appt.serviceId,
         serviceName: appt.service,
         startAt: appt.startAt,
-        endAt: appt.endAt,
+        endAt: requestedEndAt,
       });
 
       appt.serviceId = resolvedService.serviceId;
@@ -1246,7 +1254,8 @@ router.patch("/:id", requireAuth, async (req, res) => {
           throw createHttpError(scheduleCheck.status, scheduleCheck.message);
         }
         }
-        if (!admin) {
+        {
+          // Schedule overrides never permit overlapping another appointment.
           const overlap = await findOverlap({
             barberId: appt.barberId,
             startAt: appt.startAt,

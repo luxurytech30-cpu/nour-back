@@ -1,0 +1,178 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { createRequire } = require('node:module');
+const express = require('express');
+const Barber = require('../src/models/Barber');
+const Service = require('../src/models/Service');
+const Appointment = require('../src/models/Appointment');
+const Customer = require('../src/models/Customer');
+const Lock = require('../src/models/BarberBookingLock');
+const availability = require('../src/routes/availability.routes');
+const { zonedDateTimeToUtc } = require('../src/utils/timeZone');
+const ids = { barber: '507f1f77bcf86cd799439011', other: '507f1f77bcf86cd799439012', short: '507f1f77bcf86cd799439013', long: '507f1f77bcf86cd799439014' };
+const date = '2030-11-05';
+const at = time => zonedDateTimeToUtc(date, time, 'Asia/Jerusalem');
+const chain = value => ({ select() { return this; }, lean: async () => value });
+function barber(id = ids.barber) {
+  return { _id: id, name: 'Fixture', timezone: 'Asia/Jerusalem', isActive: true, slotMinutes: 30, bookingDaysAhead: 10000,
+    weeklyHours: Object.fromEntries(Array.from({ length: 7 }, (_, day) => [day, [{ start: '09:00', end: '13:00' }]])),
+    weeklyBreaks: {}, barberServices: [
+      { serviceId: ids.short, price: 50, durationMin: 25 }, { serviceId: ids.long, price: 80, durationMin: 40 },
+    ] };
+}
+function catalog(t) {
+  t.mock.method(Service, 'find', () => chain([
+    { _id: ids.short, name: 'Short', durationMin: 30 }, { _id: ids.long, name: 'Long', durationMin: 30 },
+  ]));
+}
+async function serve(t) {
+  const app = express(); app.use('/availability', availability);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  return async (id, service) => (await (await fetch(`http://127.0.0.1:${server.address().port}/availability/${id}?date=${date}&serviceId=${service}`)).json()).data;
+}
+
+test('customer API steps follow the selected barber service, update after edits, and fit mixed appointments', async t => {
+  catalog(t);
+  const b = barber(); let booked = [];
+  t.mock.method(Barber, 'findById', () => chain(b));
+  t.mock.method(Appointment, 'find', () => chain(booked));
+  const get = await serve(t);
+  let result = await get(ids.barber, ids.short);
+  assert.deepEqual(result.slots.slice(0, 3), [
+    { start: '09:00', end: '09:25' }, { start: '09:25', end: '09:50' }, { start: '09:50', end: '10:15' },
+  ]);
+  assert.equal(result.reservationMinutes, 25);
+  result = await get(ids.barber, ids.long);
+  assert.deepEqual(result.slots.slice(0, 2), [{ start: '09:00', end: '09:40' }, { start: '09:40', end: '10:20' }]);
+  booked = [{ startAt: at('09:00'), endAt: at('09:25') }, { startAt: at('10:05'), endAt: at('10:45') }];
+  result = await get(ids.barber, ids.long);
+  assert.equal(result.slots[0].start, '09:25');
+  assert.equal(result.slots[0].end, '10:05');
+  assert.ok(result.slots.some(slot => slot.start === '10:45'));
+  for (const slot of result.slots) for (const appointment of booked) {
+    assert.ok(at(slot.end) <= appointment.startAt || at(slot.start) >= appointment.endAt);
+  }
+  // A manual extension blocks its actual end, independent of the service default.
+  booked[0].endAt = at('09:35');
+  result = await get(ids.barber, ids.long);
+  assert.ok(!result.slots.some(slot => slot.start === '09:25' || slot.start === '09:35'));
+  b.barberServices[0].durationMin = 40;
+  booked = [];
+  result = await get(ids.barber, ids.short);
+  assert.equal(result.reservationMinutes, 40);
+  assert.equal(result.slots[1].start, '09:40');
+});
+
+test('any-barber availability respects individual durations, breaks, and previous-day appointments', async t => {
+  catalog(t);
+  const first = barber(), second = barber(ids.other);
+  second.barberServices[0].durationMin = 40;
+  first.weeklyBreaks = Object.fromEntries(Array.from({ length: 7 }, (_, day) => [day, [{ start: '10:00', end: '10:30' }]]));
+  t.mock.method(Barber, 'find', () => chain([first, second]));
+  t.mock.method(Appointment, 'find', query => {
+    assert.ok(query.endAt.$gt, 'include appointments crossing the start of the requested day');
+    return chain(String(query.barberId) === ids.barber ? [{ startAt: new Date(at('09:00').getTime() - 12 * 3600000), endAt: at('09:15') }] : []);
+  });
+  const get = await serve(t);
+  const result = await get('any/all', ids.short);
+  assert.ok(result.slots.some(slot => slot.start === '09:15' && slot.end === '09:40' && slot.barbers[0]._id === ids.barber));
+  assert.ok(result.slots.some(slot => slot.start === '09:00' && slot.end === '09:40' && slot.barbers[0]._id === ids.other));
+  for (const slot of result.slots.filter(slot => slot.barbers.some(b => b._id === ids.barber))) {
+    assert.ok(at(slot.end) <= at('10:00') || at(slot.start) >= at('10:30'));
+    assert.ok(at(slot.end) <= at('13:00'));
+  }
+});
+
+// Execute actual handlers and lock implementation with external notifications stubbed.
+function appointmentRoutes() {
+  const filename = require.resolve('../src/routes/appointments');
+  const realRequire = createRequire(filename), module = { exports: {} };
+  const noop = async () => {};
+  const overrides = {
+    '../utils/sendMessageWa': new Proxy({}, { get: (_target, key) => key === 'normalizeIsraeliPhone' ? value => value : noop }),
+    '../utils/processWaitlist': { processWaitlistForBarberDate: noop },
+    '../utils/sendPushToAdmins': { sendPushToRelevantAdmins: noop },
+    '../utils/customerStore': { ...realRequire('../utils/customerStore'), upsertCustomer: noop },
+    '../middleware/admin': { getMainAdminStatusForUser: async () => true, getAuthorizedBarberId: async () => ids.barber },
+  };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { require: id => overrides[id] || realRequire(id), module, process,
+    console: { log() {}, error() {} }, setTimeout, Date, Buffer });
+  return module.exports;
+}
+function handler(routes, method, path) { return routes.stack.find(layer => layer.route?.path === path && layer.route.methods[method]).route.stack.at(-1).handle; }
+async function invoke(fn, body, user, id) {
+  const result = { status: 200, data: null };
+  const res = { status(code) { result.status = code; return this; }, json(data) { result.data = data; return this; } };
+  await fn({ body, user, params: { id }, headers: {} }, res);
+  return result;
+}
+function locks(t) {
+  const active = new Set();
+  t.mock.method(Lock, 'create', async row => { if (active.has(String(row.barberId))) throw Object.assign(new Error('duplicate'), { code: 11000 }); active.add(String(row.barberId)); });
+  t.mock.method(Lock, 'deleteOne', async query => { if (!query.expiresAt) active.delete(String(query.barberId)); });
+  return active;
+}
+
+test('concurrent mixed-duration customer bookings serialize and reject overlaps; touching endpoints succeed', async t => {
+  catalog(t); const b = barber(), rows = []; locks(t);
+  t.mock.method(Barber, 'findById', () => chain(b));
+  t.mock.method(Customer, 'findOne', () => chain(null));
+  t.mock.method(Appointment, 'findOne', query => chain(query.barberId ? rows.find(row => row.startAt < query.startAt.$lt && row.endAt > query.endAt.$gt) : null));
+  t.mock.method(Appointment, 'create', async row => { await new Promise(resolve => setTimeout(resolve, 10)); const saved = { ...row, _id: String(rows.length) }; rows.push(saved); return saved; });
+  const post = handler(appointmentRoutes(), 'post', '/');
+  const book = (serviceId, time, phone) => invoke(post, { barberId: ids.barber, serviceId, date, time, phone, customerName: 'Test', endAt: at('09:01') });
+  const results = await Promise.all([book(ids.short, '09:00', '0501234567'), book(ids.long, '09:00', '0501234568')]);
+  assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
+  assert.equal(rows.length, 1);
+  const adminConflict = await invoke(post, { barberId: ids.barber, serviceId: ids.long, date, time: '09:10', customerName: 'Admin booking', phone: '0501234570' }, { _id: 'admin', role: 'admin' });
+  assert.equal(adminConflict.status, 409, 'admin creation cannot bypass the overlap check');
+  assert.equal((rows[0].endAt - rows[0].startAt) / 60000, 25, 'client endAt cannot shorten the service');
+  assert.equal((await book(ids.long, '09:25', '0501234569')).status, 201);
+  assert.equal((rows[1].endAt - rows[1].startAt) / 60000, 40);
+});
+
+test('barber duration extensions and moves cannot overlap, and metadata edits preserve manual durations', async t => {
+  catalog(t); locks(t); const b = barber();
+  t.mock.method(Barber, 'findById', () => chain(b));
+  let saved = 0;
+  let appointment = { _id: 'existing', barberId: ids.barber, startAt: at('09:00'), endAt: at('09:25'), status: 'booked', serviceId: ids.short, service: 'Short', save: async () => { saved++; } };
+  t.mock.method(Appointment, 'findById', async () => appointment);
+  t.mock.method(Appointment, 'findOne', query => chain(at('09:25') < query.startAt.$lt && at('10:05') > query.endAt.$gt ? { _id: 'other' } : null));
+  const patch = handler(appointmentRoutes(), 'patch', '/:id');
+  const admin = { _id: 'admin', role: 'admin' };
+  assert.equal((await invoke(patch, { endAt: at('09:40') }, admin, 'existing')).status, 409);
+  assert.equal(saved, 0);
+  appointment = { ...appointment, startAt: at('10:05'), endAt: at('10:40') };
+  assert.equal((await invoke(patch, { notes: 'metadata only' }, admin, 'existing')).status, 200);
+  assert.equal((appointment.endAt - appointment.startAt) / 60000, 35);
+  assert.equal((await invoke(patch, { startAt: at('09:20') }, admin, 'existing')).status, 409);
+  assert.equal(saved, 1);
+});
+
+test('public booking notifications contain only invalidation flags and retain root admin authentication', () => {
+  const filename = require.resolve('../src/utils/realtime'), module = { exports: {} };
+  const realRequire = createRequire(filename), emitted = [], namespaces = new Map();
+  let auth;
+  class Server {
+    use(callback) { auth = callback; }
+    on() {}
+    to(room) { return { emit: (event, payload) => emitted.push({ room, event, payload }) }; }
+    of(name) { if (!namespaces.has(name)) namespaces.set(name, { emit: (event, payload) => emitted.push({ name, event, payload }) }); return namespaces.get(name); }
+  }
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { require: id => id === 'socket.io' ? { Server } : realRequire(id), module, process, Date });
+  module.exports.initializeRealtime({});
+  let error;
+  auth({ handshake: { auth: {} } }, value => { error = value; });
+  assert.equal(error.message, 'Unauthorized');
+  module.exports.broadcastAdminChange(['barbers', 'appointments', 'customers']);
+  const publicEvent = emitted.find(row => row.name === '/booking');
+  assert.equal(publicEvent.event, 'booking:changed');
+  assert.deepEqual(Object.keys(publicEvent.payload), ['catalog']);
+  assert.equal(publicEvent.payload.catalog, true);
+  module.exports.broadcastAdminChange(['customers']);
+  assert.equal(emitted.filter(row => row.name === '/booking').length, 1);
+});

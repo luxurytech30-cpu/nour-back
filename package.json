@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node tests/runLogicTests.js && node --test tests/performance.test.js tests/backgroundJobs.test.js",
+    "test": "node tests/runLogicTests.js && node --test tests/performance.test.js tests/backgroundJobs.test.js tests/bookingDurations.test.js",
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "import:customers": "node scripts/importCustomersFromPdf.js",

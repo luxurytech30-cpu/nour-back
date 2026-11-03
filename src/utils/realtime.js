@@ -30,6 +30,10 @@ function initializeRealtime(httpServer) {
     socket.join("admins");
   });
 
+  // Public namespace only emits invalidation flags; no appointment/customer data.
+  // The authenticated admin namespace and its middleware remain separate.
+  io.of("/booking");
+
   return io;
 }
 
@@ -43,6 +47,11 @@ function broadcastAdminChange(resources) {
     resources: normalizedResources,
     changedAt: new Date().toISOString(),
   });
+  if (normalizedResources.some(resource => ["appointments", "barbers", "services", "schedule"].includes(resource))) {
+    io.of("/booking").emit("booking:changed", {
+      catalog: normalizedResources.some(resource => ["barbers", "services", "schedule"].includes(resource)),
+    });
+  }
 }
 
 module.exports = {

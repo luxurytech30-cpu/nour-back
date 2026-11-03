@@ -385,7 +385,7 @@ async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) 
   return {
     slotMinutes,
     reservationMinutes,
-    slots: makeSlots(freeRanges, reservationMinutes, slotMinutes),
+    slots: makeSlots(freeRanges, reservationMinutes, reservationMinutes),
   };
 }
 
