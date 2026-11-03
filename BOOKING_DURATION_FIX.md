@@ -62,7 +62,7 @@ appointment edits, database writes, or WhatsApp sends were performed.
 
 ## Validation
 
-Backend `npm test`: 52 passing checks (30 logic, 22 Node test cases). Five new cases use
+Backend `npm test`: 54 passing checks (30 logic, 24 Node test cases). Seven new cases use
 actual availability HTTP routes and booking handlers with stubbed MongoDB/notifications:
 
 - 25/40-minute slot steps, changing an assignment from 25 to 40, manual extensions,
@@ -76,6 +76,15 @@ actual availability HTTP routes and booking handlers with stubbed MongoDB/notifi
   manual duration.
 - Public realtime event shape and continued rejection of unauthenticated root admin
   connections. Existing booking/auth/background-job tests still run.
+- All 24 orderings of 20/25/40/60-minute services: 384 availability HTTP reads plus
+  96 booking-handler calls against the same simulated timeline. Switching services
+  always starts at the actual end of the preceding booking, each offered interval
+  has the selected duration, and no offered interval overlaps any saved booking.
+- Cancellation and manual-extension scenarios with unsorted appointment query results.
+  A reopened 40-minute gap permits a 40-minute service; a 25-minute booking in it
+  leaves 15 minutes, which cannot fit another 25-minute service. Such unusable gaps
+  are preserved rather than extending into another customer's booking. Changing a
+  service assignment to 35 minutes leaves existing booked ends untouched.
 
 Frontend `npm test`: 23 tests. Five new tests cover real 25-minute starts in `/book`,
 closed slots after errors, stale-response rejection, an eligible any-barber booking,

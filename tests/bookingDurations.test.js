@@ -176,3 +176,85 @@ test('public booking notifications contain only invalidation flags and retain ro
   module.exports.broadcastAdminChange(['customers']);
   assert.equal(emitted.filter(row => row.name === '/booking').length, 1);
 });
+
+test('all 24 orders of 20/25/40/60-minute services continue from actual booking ends without overlap', async t => {
+  const durations = [20, 25, 40, 60];
+  const services = durations.map((durationMin, index) => ({
+    _id: `507f1f77bcf86cd79943902${index}`, name: `Service ${durationMin}`, durationMin,
+  }));
+  const b = barber();
+  b.slotMinutes = 20; // Deliberately different from three of the services.
+  b.barberServices = services.map(s => ({ serviceId: s._id, durationMin: s.durationMin, price: 50 }));
+  let rows = [];
+  locks(t);
+  t.mock.method(Service, 'find', () => chain(services));
+  t.mock.method(Barber, 'findById', () => chain(b));
+  t.mock.method(Customer, 'findOne', () => chain(null));
+  t.mock.method(Appointment, 'find', () => chain(rows.filter(row => row.status !== 'cancelled')));
+  t.mock.method(Appointment, 'findOne', query => chain(query.barberId
+    ? rows.find(row => row.status !== 'cancelled' && row.startAt < query.startAt.$lt && row.endAt > query.endAt.$gt)
+    : null));
+  t.mock.method(Appointment, 'create', async row => {
+    const saved = { ...row, _id: String(rows.length) }; rows.push(saved); return saved;
+  });
+  const get = await serve(t), post = handler(appointmentRoutes(), 'post', '/');
+  const permutations = values => values.length === 0 ? [[]] : values.flatMap(value =>
+    permutations(values.filter(other => other !== value)).map(rest => [value, ...rest]));
+  let requests = 0;
+  for (const order of permutations(services)) {
+    rows = [];
+    let nextStart = at('09:00');
+    for (const service of order) {
+      // Switching service must recompute from the same occupied timeline, not
+      // from the grid belonging to the previously selected service.
+      for (const choice of services) {
+        const available = await get(ids.barber, choice._id);
+        assert.equal(at(available.slots[0].start).getTime(), nextStart.getTime());
+        for (const slot of available.slots) {
+          assert.equal((at(slot.end) - at(slot.start)) / 60000, choice.durationMin);
+          assert.ok(at(slot.end) <= at('13:00'));
+          for (const existing of rows) assert.ok(at(slot.end) <= existing.startAt || at(slot.start) >= existing.endAt);
+        }
+        requests++;
+      }
+      const result = await invoke(post, {
+        barberId: ids.barber, serviceId: service._id, startAt: nextStart,
+        customerName: 'Mixed service fixture', phone: '0501234567',
+      });
+      assert.equal(result.status, 201);
+      assert.equal((new Date(result.data.endAt) - nextStart) / 60000, service.durationMin);
+      nextStart = new Date(result.data.endAt);
+    }
+    assert.equal(nextStart.getTime(), at('11:25').getTime());
+  }
+  assert.equal(requests, 384);
+});
+
+test('cancellations reopen gaps only for services that fit, and duration edits do not resize existing bookings', async t => {
+  catalog(t);
+  const b = barber();
+  const first = { startAt: at('09:00'), endAt: at('09:25'), status: 'booked' };
+  const middle = { startAt: at('09:25'), endAt: at('10:05'), status: 'booked' };
+  const last = { startAt: at('10:05'), endAt: at('10:30'), status: 'booked' };
+  const rows = [last, first, middle]; // Query order must not change the result.
+  t.mock.method(Barber, 'findById', () => chain(b));
+  t.mock.method(Appointment, 'find', () => chain(rows.filter(row => row.status !== 'cancelled')));
+  const get = await serve(t);
+  middle.status = 'cancelled';
+  let result = await get(ids.barber, ids.long);
+  assert.deepEqual(result.slots[0], { start: '09:25', end: '10:05' });
+  result = await get(ids.barber, ids.short);
+  assert.deepEqual(result.slots[0], { start: '09:25', end: '09:50' });
+  assert.ok(!result.slots.some(slot => slot.start === '09:50'), 'a 25-minute service cannot fit a remaining 15-minute gap');
+  // A barber extends the earlier booking. The old 09:25 start disappears.
+  first.endAt = at('09:35');
+  result = await get(ids.barber, ids.long);
+  assert.equal(result.slots[0].start, '10:30', '40 minutes cannot fit the remaining 30-minute gap');
+  result = await get(ids.barber, ids.short);
+  assert.deepEqual(result.slots[0], { start: '09:35', end: '10:00' });
+  b.barberServices[0].durationMin = 35;
+  result = await get(ids.barber, ids.short);
+  assert.deepEqual(result.slots[0], { start: '10:30', end: '11:05' });
+  assert.equal(first.endAt.getTime(), at('09:35').getTime());
+  assert.equal(last.endAt.getTime(), at('10:30').getTime());
+});
