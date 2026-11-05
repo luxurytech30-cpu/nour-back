@@ -34,7 +34,7 @@ const {
   buildBarberOverlapQuery,
   buildCustomerFutureAppointmentQuery,
 } = require("../utils/appointmentRules");
-const { buildZonedDayRange, zonedDateTimeToUtc } = require("../utils/timeZone");
+const { DEFAULT_TIME_ZONE, dateToZonedDateString, buildZonedDayRange, zonedDateTimeToUtc } = require("../utils/timeZone");
 
 const isAdmin = (req) => req.user?.role === "admin";
 const ADMIN_WHATSAPP_PHONE = process.env.ADMIN_WHATSAPP_PHONE || "0543596761";
@@ -206,10 +206,12 @@ async function resolveAppointmentServicePayload({
 function formatAppointmentDateTime(startAt) {
   const start = startAt ? new Date(startAt) : null;
 
-  const date = start ? start.toLocaleDateString("he-IL") : "-";
+  const date = start ? start.toLocaleDateString("he-IL", { timeZone: DEFAULT_TIME_ZONE }) : "-";
 
   const time = start
     ? start.toLocaleTimeString("he-IL", {
+        timeZone: DEFAULT_TIME_ZONE,
+        hourCycle: "h23",
         hour: "2-digit",
         minute: "2-digit",
       })
@@ -264,14 +266,10 @@ function getAppointmentBarberId(appointment) {
 }
 function getDateOnlyFromStartAt(startAt) {
   if (!startAt) return "";
-  return new Date(startAt).toISOString().slice(0, 10);
+  return dateToZonedDateString(startAt, DEFAULT_TIME_ZONE);
 }
 function isSameLocalDay(a, b) {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
+  return dateToZonedDateString(a, DEFAULT_TIME_ZONE) === dateToZonedDateString(b, DEFAULT_TIME_ZONE);
 }
 
 function getPushDateLabel(startAt) {
@@ -285,6 +283,7 @@ function getPushDateLabel(startAt) {
   }
 
   return start.toLocaleDateString("he-IL", {
+    timeZone: DEFAULT_TIME_ZONE,
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -670,9 +669,9 @@ router.get("/", requireAuth, async (req, res) => {
               name: barberObj.name || "",
             }
           : null,
-        date: a.startAt ? new Date(a.startAt).toISOString().slice(0, 10) : null,
+        date: a.startAt ? dateToZonedDateString(a.startAt, DEFAULT_TIME_ZONE) : null,
         time: a.startAt
-          ? new Date(a.startAt).toISOString().slice(11, 16)
+          ? formatAppointmentDateTime(a.startAt).time
           : null,
         startAt: a.startAt,
         endAt: a.endAt,
@@ -1119,7 +1118,7 @@ router.patch("/public/:token", async (req, res) => {
 
     processWaitlistForBarberDate(
       typeof oldBarberId === "object" ? oldBarberId._id : oldBarberId,
-      new Date(oldStartAt).toISOString().slice(0, 10),
+      dateToZonedDateString(oldStartAt, DEFAULT_TIME_ZONE),
     ).catch((err) =>
       console.error("processWaitlistForBarberDate error:", err.message),
     );
@@ -1288,7 +1287,7 @@ router.patch("/:id", requireAuth, async (req, res) => {
 
     processWaitlistForBarberDate(
       typeof oldBarberId === "object" ? oldBarberId._id : oldBarberId,
-      new Date(oldStartAt).toISOString().slice(0, 10),
+      dateToZonedDateString(oldStartAt, DEFAULT_TIME_ZONE),
     ).catch((err) =>
       console.error("processWaitlistForBarberDate error:", err.message),
     );
@@ -1377,6 +1376,10 @@ router.delete("/:id/hard", requireAuth, async (req, res) => {
 });
 
 router._private = {
+  notifyAppointmentCreated,
+  notifyAppointmentUpdated,
+  notifyAppointmentCancelled,
+  notifyAppointmentDeleted,
   withBarberLocks,
   findOverlap,
   formatAppointmentDateTime,
