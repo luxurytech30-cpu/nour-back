@@ -1,3 +1,4 @@
+const { MAIN_SERVICE_ID, mainServiceDuration, dynamicSlots } = require("./slotPacking");
 const { backgroundJobsEnabled } = require("../config/backgroundJobs");
 // const Waitlist = require("../models/Waitlist");
 // const Barber = require("../models/Barber");
@@ -324,7 +325,8 @@ async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) 
   if (!barber) return { slots: [], slotMinutes: 30 };
 
   const slotMinutes = Number(barber.slotMinutes || 30);
-  let reservationMinutes = slotMinutes;
+  let reservationMinutes = mainServiceDuration(barber);
+  serviceId = serviceId || (barber.barberServices?.some(item => String(item.serviceId) === MAIN_SERVICE_ID) ? MAIN_SERVICE_ID : null);
   const timeZone = getSafeTimeZone(barber.timezone || DEFAULT_TIME_ZONE);
   if (serviceId) {
     try {
@@ -385,7 +387,7 @@ async function getAvailableSlotsForBarberDate(barberId, date, serviceId = null) 
   return {
     slotMinutes,
     reservationMinutes,
-    slots: makeSlots(freeRanges, reservationMinutes, reservationMinutes),
+    slots: dynamicSlots(freeRanges, reservationMinutes).map(slot => ({ start: minutesToTime(slot.start), end: minutesToTime(slot.end) })),
   };
 }
 

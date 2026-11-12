@@ -71,7 +71,7 @@ test('any-barber availability respects individual durations, breaks, and previou
   catalog(t);
   const first = barber(), second = barber(ids.other);
   second.barberServices[0].durationMin = 40;
-  first.weeklyBreaks = Object.fromEntries(Array.from({ length: 7 }, (_, day) => [day, [{ start: '10:00', end: '10:30' }]]));
+  first.weeklyBreaks = Object.fromEntries(Array.from({ length: 7 }, (_, day) => [day, [{ start: '10:05', end: '10:30' }]]));
   t.mock.method(Barber, 'find', () => chain([first, second]));
   t.mock.method(Appointment, 'find', query => {
     assert.ok(query.endAt.$gt, 'include appointments crossing the start of the requested day');
@@ -82,7 +82,7 @@ test('any-barber availability respects individual durations, breaks, and previou
   assert.ok(result.slots.some(slot => slot.start === '09:15' && slot.end === '09:40' && slot.barbers[0]._id === ids.barber));
   assert.ok(result.slots.some(slot => slot.start === '09:00' && slot.end === '09:40' && slot.barbers[0]._id === ids.other));
   for (const slot of result.slots.filter(slot => slot.barbers.some(b => b._id === ids.barber))) {
-    assert.ok(at(slot.end) <= at('10:00') || at(slot.start) >= at('10:30'));
+    assert.ok(at(slot.end) <= at('10:05') || at(slot.start) >= at('10:30'));
     assert.ok(at(slot.end) <= at('13:00'));
   }
 });
@@ -120,6 +120,7 @@ function locks(t) {
 test('concurrent mixed-duration customer bookings serialize and reject overlaps; touching endpoints succeed', async t => {
   catalog(t); const b = barber(), rows = []; locks(t);
   t.mock.method(Barber, 'findById', () => chain(b));
+  t.mock.method(Appointment, 'find', () => chain(rows));
   t.mock.method(Customer, 'findOne', () => chain(null));
   t.mock.method(Appointment, 'findOne', query => chain(query.barberId ? rows.find(row => row.startAt < query.startAt.$lt && row.endAt > query.endAt.$gt) : null));
   t.mock.method(Appointment, 'create', async row => { await new Promise(resolve => setTimeout(resolve, 10)); const saved = { ...row, _id: String(rows.length) }; rows.push(saved); return saved; });
@@ -141,6 +142,7 @@ test('barber duration extensions and moves cannot overlap, and metadata edits pr
   let saved = 0;
   let appointment = { _id: 'existing', barberId: ids.barber, startAt: at('09:00'), endAt: at('09:25'), status: 'booked', serviceId: ids.short, service: 'Short', save: async () => { saved++; } };
   t.mock.method(Appointment, 'findById', async () => appointment);
+  t.mock.method(Appointment, 'find', () => chain([{ startAt: at('09:25'), endAt: at('10:05') }]));
   t.mock.method(Appointment, 'findOne', query => chain(at('09:25') < query.startAt.$lt && at('10:05') > query.endAt.$gt ? { _id: 'other' } : null));
   const patch = handler(appointmentRoutes(), 'patch', '/:id');
   const admin = { _id: 'admin', role: 'admin' };
@@ -150,7 +152,9 @@ test('barber duration extensions and moves cannot overlap, and metadata edits pr
   assert.equal((await invoke(patch, { notes: 'metadata only' }, admin, 'existing')).status, 200);
   assert.equal((appointment.endAt - appointment.startAt) / 60000, 35);
   assert.equal((await invoke(patch, { startAt: at('09:20') }, admin, 'existing')).status, 409);
-  assert.equal(saved, 1);
+  const gapMove = await invoke(patch, { startAt: at('10:10') }, admin, 'existing');
+  assert.equal(gapMove.status, 200, 'a non-overlapping move is permitted when its full duration fits');
+  assert.equal(saved, 2);
 });
 
 test('public booking notifications contain only invalidation flags and retain root admin authentication', () => {
@@ -244,17 +248,61 @@ test('cancellations reopen gaps only for services that fit, and duration edits d
   let result = await get(ids.barber, ids.long);
   assert.deepEqual(result.slots[0], { start: '09:25', end: '10:05' });
   result = await get(ids.barber, ids.short);
-  assert.deepEqual(result.slots[0], { start: '09:25', end: '09:50' });
+  assert.deepEqual(result.slots[0], { start: '09:25', end: '09:50' }, 'a fitting service stays bookable even if a shorter remainder is left');
   assert.ok(!result.slots.some(slot => slot.start === '09:50'), 'a 25-minute service cannot fit a remaining 15-minute gap');
   // A barber extends the earlier booking. The old 09:25 start disappears.
   first.endAt = at('09:35');
   result = await get(ids.barber, ids.long);
-  assert.equal(result.slots[0].start, '10:30', '40 minutes cannot fit the remaining 30-minute gap');
+  assert.equal(result.slots[0].start, '10:30', 'skip the 30-minute hole for a 40-minute service, then start exactly at the next free boundary');
   result = await get(ids.barber, ids.short);
-  assert.deepEqual(result.slots[0], { start: '09:35', end: '10:00' });
+  assert.deepEqual(result.slots[0], { start: '09:35', end: '10:00' }, 'a 25-minute service fits the 30-minute gap starting at the actual preceding end');
   b.barberServices[0].durationMin = 35;
   result = await get(ids.barber, ids.short);
   assert.deepEqual(result.slots[0], { start: '10:30', end: '11:05' });
   assert.equal(first.endAt.getTime(), at('09:35').getTime());
   assert.equal(last.endAt.getTime(), at('10:30').getTime());
+});
+
+test('every fitting service starts at 18:05 through the actual API, including short remainders before a fixed booking', async t => {
+  const durations = [20, 25, 40, 60];
+  const services = durations.map((durationMin, index) => ({ _id: `507f1f77bcf86cd79943903${index}`, name: `Fixture ${durationMin}`, durationMin }));
+  const b = barber(); b.slotMinutes = 20;
+  b.weeklyHours = Object.fromEntries(Array.from({ length: 7 }, (_, day) => [day, [{ start: '17:30', end: '19:30' }]]));
+  b.barberServices = services.map(s => ({ serviceId: s._id, durationMin: s.durationMin, price: 80 }));
+  let booked = [{ startAt: at('17:30'), endAt: at('18:05') }, { startAt: at('19:15'), endAt: at('19:30') }];
+  t.mock.method(Service, 'find', () => chain(services));
+  t.mock.method(Barber, 'findById', () => chain(b));
+  t.mock.method(Appointment, 'find', () => chain(booked));
+  const get = await serve(t);
+  for (const service of services) {
+    const available = await get(ids.barber, service._id);
+    assert.equal(available.slots[0].start, '18:05');
+    assert.equal((at(available.slots[0].end) - at('18:05')) / 60000, service.durationMin);
+  }
+  // A real appointment extension shifts the anchor for every service immediately.
+  booked[0].endAt = at('18:10');
+  for (const service of services) assert.equal((await get(ids.barber, service._id)).slots[0].start, '18:10');
+  // Restore the 18:05 end; a new fixed booking leaves only a 30-minute hole.
+  booked = [{ startAt: at('17:30'), endAt: at('18:05') }, { startAt: at('18:35'), endAt: at('19:30') }];
+  for (const service of services) {
+    const slots = (await get(ids.barber, service._id)).slots;
+    if (service.durationMin <= 30) assert.equal(slots[0].start, '18:05');
+    else assert.deepEqual(slots, []);
+  }
+});
+
+test('a 25-minute booking in a free 30-minute window succeeds; only an actual overlap is rejected', async t => {
+  catalog(t); locks(t);
+  const b = barber(), rows = [{ _id: 'next', startAt: at('09:30'), endAt: at('10:00'), status: 'booked' }];
+  t.mock.method(Barber, 'findById', () => chain(b));
+  t.mock.method(Customer, 'findOne', () => chain(null));
+  t.mock.method(Appointment, 'findOne', query => chain(query.barberId
+    ? rows.find(row => row.startAt < query.startAt.$lt && row.endAt > query.endAt.$gt) : null));
+  t.mock.method(Appointment, 'create', async row => { const saved = { ...row, _id: 'new' }; rows.push(saved); return saved; });
+  const post = handler(appointmentRoutes(), 'post', '/');
+  const result = await invoke(post, { barberId: ids.barber, serviceId: ids.short, date, time: '09:00', phone: '0501234567', customerName: 'Fixture' });
+  assert.equal(result.status, 201);
+  assert.equal(new Date(result.data.endAt).getTime(), at('09:25').getTime());
+  const conflict = await invoke(post, { barberId: ids.barber, serviceId: ids.long, date, time: '09:25', phone: '0501234568', customerName: 'Other fixture' });
+  assert.equal(conflict.status, 409);
 });

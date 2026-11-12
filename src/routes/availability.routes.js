@@ -1,3 +1,4 @@
+const { MAIN_SERVICE_ID, mainServiceDuration, dynamicSlots } = require("../utils/slotPacking");
 const router = require("express").Router();
 const {validateBookingPolicy}=require("../utils/bookingPolicy");
 const {zonedDateTimeToUtc}=require("../utils/timeZone");
@@ -72,7 +73,8 @@ function makeSlots(openRanges, reservationMinutes, stepMinutes = reservationMinu
 
 async function buildBarberAvailability(barber, date, serviceId = null) {
   const slotMinutes = Number(barber.slotMinutes || 30);
-  let reservationMinutes = slotMinutes;
+  let reservationMinutes = mainServiceDuration(barber);
+  serviceId = serviceId || (barber.barberServices?.some(item => String(item.serviceId) === MAIN_SERVICE_ID) ? MAIN_SERVICE_ID : null);
   const timeZone = getSafeTimeZone(barber.timezone || DEFAULT_TIME_ZONE);
 
   if (serviceId) {
@@ -132,7 +134,7 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
   ]);
 
   const now = new Date();
-  const slots = makeSlots(freeRanges, reservationMinutes, reservationMinutes).filter(slot => validateBookingPolicy(barber, zonedDateTimeToUtc(date, slot.start, timeZone), now).ok);
+  const slots = dynamicSlots(freeRanges, reservationMinutes).map(slot => ({ start: minToTime(slot.start), end: minToTime(slot.end) })).filter(slot => validateBookingPolicy(barber, zonedDateTimeToUtc(date, slot.start, timeZone), now).ok);
 
   return {
     barberId: String(barber._id),
