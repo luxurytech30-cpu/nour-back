@@ -272,7 +272,10 @@ async function sendBroadcastTemplate(phone, { message }) {
   }
 
   return sendMetaTemplate(phone, META_WA_BROADCAST_TEMPLATE, [
-    String(message || ""),
+    // Meta requires single-line template parameters, even for multiline drafts.
+    String(message || "").replace(/[ \t\r\n\u2028\u2029]+/g, (whitespace) =>
+      whitespace.length > 4 || /[^ ]/.test(whitespace) ? " " : whitespace,
+    ),
   ]);
 }
 
