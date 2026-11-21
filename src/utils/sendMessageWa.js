@@ -54,7 +54,7 @@ async function sendWhatsAppToPhone(_phone, _message) {
 
 // ── Meta WhatsApp Business API ────────────────────────────────────────────────
 
-async function sendMetaTemplate(phone, templateName, parameters) {
+async function sendMetaTemplate(phone, templateName, parameters, { timeout } = {}) {
   if (!META_WA_TOKEN || !META_WA_PHONE_NUMBER_ID) {
     throw new Error("Missing Meta WhatsApp credentials");
   }
@@ -82,6 +82,7 @@ async function sendMetaTemplate(phone, templateName, parameters) {
 
   try {
     const { data } = await axios.post(url, body, {
+      timeout,
       headers: {
         Authorization: `Bearer ${META_WA_TOKEN}`,
         "Content-Type": "application/json",
@@ -94,7 +95,11 @@ async function sendMetaTemplate(phone, templateName, parameters) {
       ? `Meta API error ${metaError.code}: ${metaError.message} (${metaError.error_data?.details || ""})`
       : err.message;
     console.error("[Meta WA] sendMetaTemplate failed:", JSON.stringify(err?.response?.data || err.message));
-    throw new Error(message);
+    throw Object.assign(new Error(message), {
+      metaCode: metaError?.code,
+      httpStatus: err?.response?.status,
+      retryAfter: err?.response?.headers?.["retry-after"],
+    });
   }
 }
 
@@ -276,7 +281,7 @@ async function sendBroadcastTemplate(phone, { message }) {
     String(message || "").replace(/[ \t\r\n\u2028\u2029]+/g, (whitespace) =>
       whitespace.length > 4 || /[^ ]/.test(whitespace) ? " " : whitespace,
     ),
-  ]);
+  ], { timeout: 15000 });
 }
 
 module.exports = {

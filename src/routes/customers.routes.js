@@ -1,4 +1,5 @@
 const router = require("express").Router();
+const { setTimeout: wait } = require("node:timers/promises");
 const Customer = require("../models/Customer");
 const { requireAuth } = require("../middleware/auth");
 const { requireAdmin } = require("../middleware/admin");
@@ -9,6 +10,29 @@ const {
   upsertCustomer,
 } = require("../utils/customerStore");
 const { sendBroadcastTemplate } = require("../utils/sendMessageWa");
+
+const BROADCAST_BATCH_SIZE = 200;
+const BROADCAST_CONCURRENCY = 10;
+
+async function sendBroadcastRecipient(customer, message) {
+  const phone = customer.normalizedPhone || customer.phone;
+  try {
+    await sendBroadcastTemplate(phone, { message });
+  } catch (error) {
+    const rateLimited = [4, 80008, 130429].includes(error.metaCode)
+      || (error.httpStatus === 429 && error.metaCode == null);
+    if (!rateLimited) throw error;
+
+    const retryAfter = error.retryAfter;
+    const retryDelay = retryAfter == null || /^\d+$/.test(retryAfter)
+      ? Number(retryAfter || 0) * 1000
+      : Date.parse(retryAfter) - Date.now();
+    if (!Number.isFinite(retryDelay) || retryDelay > 10000) throw error;
+
+    await wait(Math.max(2000, retryDelay));
+    await sendBroadcastTemplate(phone, { message });
+  }
+}
 
 const BROADCAST_TEST_RECIPIENTS = [
   { _id: "test-0543596761", name: "בדיקה 1", phone: "0543596761" },
@@ -253,19 +277,14 @@ router.post(
           });
       }
 
-      const results = await Promise.allSettled(
-        targetCustomers.map(async (customer) => {
-          await sendBroadcastTemplate(
-            customer.normalizedPhone || customer.phone,
-            { message },
-          );
-          return {
-            _id: String(customer._id),
-            name: customer.name || "",
-            phone: customer.phone || "",
-          };
-        }),
-      );
+      const results = [];
+      for (let offset = 0; offset < targetCustomers.length; offset += BROADCAST_CONCURRENCY) {
+        if (offset > 0) await wait(offset % BROADCAST_BATCH_SIZE === 0 ? 2000 : 250);
+        const group = targetCustomers.slice(offset, offset + BROADCAST_CONCURRENCY);
+        results.push(...await Promise.allSettled(
+          group.map((customer) => sendBroadcastRecipient(customer, message)),
+        ));
+      }
 
       const sent = results.filter((result) => result.status === "fulfilled");
       const failed = results
