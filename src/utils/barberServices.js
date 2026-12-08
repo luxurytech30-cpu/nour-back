@@ -186,11 +186,19 @@ async function buildPublicServiceList({ barberId = null } = {}) {
   });
 }
 
+function shortestServiceDuration(services, selectedDuration) {
+  return services.reduce((shortest, service) => {
+    const duration = Number(service.durationMin);
+    return Number.isInteger(duration) && duration > 0 ? Math.min(shortest, duration) : shortest;
+  }, selectedDuration);
+}
+
 async function resolveBarberServiceSelection({
   barberId,
   serviceId = null,
   serviceName = "",
   barber = null,
+  includeShortestDuration = false,
 }) {
   const barberDoc = barber || (await Barber.findById(barberId).lean());
   if (!barberDoc) {
@@ -226,12 +234,16 @@ async function resolveBarberServiceSelection({
   }
 
   if (matched) {
+    const durationMin = Number(matched.durationMin || 0);
     return {
       barber: barberDoc,
       serviceId: matched.service._id,
       serviceKey: matched.service.key || "",
       serviceName: matched.service.name || "",
-      durationMin: Number(matched.durationMin || 0),
+      durationMin,
+      shortestDurationMin: includeShortestDuration
+        ? shortestServiceDuration(activeAssignments, durationMin)
+        : undefined,
       price: Number(matched.price || 0),
     };
   }
@@ -263,14 +275,20 @@ async function resolveBarberServiceSelection({
     throw error;
   }
 
+  const durationMin = Number(fallbackService.durationMin || 0) || Number(barberDoc.slotMinutes || 30);
+  const activeCatalog = includeShortestDuration
+    ? await Service.find({ isActive: { $ne: false } }).select("durationMin").lean()
+    : [];
+
   return {
     barber: barberDoc,
     serviceId: String(fallbackService._id),
     serviceKey: fallbackService.key || "",
     serviceName: fallbackService.name || "",
-    durationMin:
-      Number(fallbackService.durationMin || 0) ||
-      Number(barberDoc.slotMinutes || 30),
+    durationMin,
+    shortestDurationMin: includeShortestDuration
+      ? shortestServiceDuration(activeCatalog, durationMin)
+      : undefined,
     price: Number(fallbackService.price || 0),
   };
 }

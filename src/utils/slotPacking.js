@@ -8,14 +8,21 @@ function subtractRanges(base, blocks) {
   return blocks.reduce((ranges, [start, end]) => ranges.flatMap(([s, e]) =>
     end <= s || start >= e ? [[s, e]] : [...(start > s ? [[s, start]] : []), ...(end < e ? [[end, e]] : [])]), base);
 }
-// Each actual free interval starts a new grid. The selected service only
-// determines its end and spacing; unused remainder never invalidates a fit.
-function dynamicSlots(freeRanges, duration) {
+function dynamicSlots(freeRanges, duration, { appointmentStarts, shortestServiceMinutes } = {}) {
   if (!Number.isInteger(duration) || duration <= 0) return [];
   const slots = [];
   for (const [start, end] of freeRanges) {
+    const endAlignedStart = end - duration;
+    const canAlignWithNextAppointment =
+      appointmentStarts?.has(end) && endAlignedStart - start >= shortestServiceMinutes;
     for (let time = start; time + duration <= end; time += duration) {
-      slots.push({ start: time, end: time + duration });
+      const remainingAfter = endAlignedStart - time;
+      // Replace the last option only if its small gap can be absorbed by
+      // a bookable interval on the left.
+      const slotStart = canAlignWithNextAppointment && remainingAfter > 0 && remainingAfter < shortestServiceMinutes
+        ? endAlignedStart
+        : time;
+      slots.push({ start: slotStart, end: slotStart + duration });
     }
   }
   return slots;

@@ -306,3 +306,80 @@ test('a 25-minute booking in a free 30-minute window succeeds; only an actual ov
   const conflict = await invoke(post, { barberId: ids.barber, serviceId: ids.long, date, time: '09:25', phone: '0501234568', customerName: 'Other fixture' });
   assert.equal(conflict.status, 409);
 });
+
+test('availability replaces a five-minute gap before the next booking with a bookable adjacent slot', async t => {
+  const child = { _id: '507f1f77bcf86cd799439015', name: 'Child', isActive: true };
+  const quick = { _id: '507f1f77bcf86cd799439016', name: 'Quick', isActive: false };
+  const services = [{ _id: ids.short, name: 'Haircut' }, child, quick];
+  const b = barber();
+  b.weeklyHours = Object.fromEntries(Array.from({ length: 7 }, (_, day) => [day, [{ start: '12:20', end: '16:10' }]]));
+  b.barberServices = [
+    { serviceId: ids.short, durationMin: 25, price: 80 },
+    { serviceId: child._id, durationMin: 20, price: 50 },
+    { serviceId: quick._id, durationMin: 5, price: 10 },
+  ];
+  const previous = { startAt: at('12:20'), endAt: at('12:45'), status: 'booked' };
+  const next = { startAt: at('14:55'), endAt: at('15:15'), status: 'booked' };
+  const rows = [previous, next];
+  locks(t);
+  t.mock.method(Service, 'find', () => chain(services));
+  t.mock.method(Barber, 'findById', () => chain(b));
+  t.mock.method(Barber, 'find', () => chain([b]));
+  t.mock.method(Customer, 'findOne', () => chain(null));
+  t.mock.method(Appointment, 'find', () => chain(rows.filter(row => row.status !== 'cancelled')));
+  t.mock.method(Appointment, 'findOne', query => chain(query.barberId
+    ? rows.find(row => row.status !== 'cancelled' && row.startAt < query.startAt.$lt && row.endAt > query.endAt.$gt)
+    : null));
+  t.mock.method(Appointment, 'create', async row => {
+    const saved = { ...row, _id: 'new' };
+    rows.push(saved);
+    return saved;
+  });
+
+  const get = await serve(t);
+  const beforeNext = slots => slots.filter(slot => slot.end <= '14:55');
+  for (const route of [ids.barber, 'any/all']) {
+    const { slots } = await get(route, ids.short);
+    assert.deepEqual(beforeNext(slots).map(({ start, end }) => [start, end]), [
+      ['12:45', '13:10'], ['13:10', '13:35'], ['13:35', '14:00'],
+      ['14:00', '14:25'], ['14:30', '14:55'],
+    ]);
+    assert.equal(slots.at(-1).start, '15:40', 'closing time is not a booked appointment');
+  }
+
+  quick.isActive = true;
+  assert.deepEqual(beforeNext((await get(ids.barber, ids.short)).slots).at(-1), { start: '14:25', end: '14:50' });
+  b.barberServices[2].isActive = false;
+  previous.endAt = at('14:25');
+  assert.deepEqual(beforeNext((await get(ids.barber, ids.short)).slots), [{ start: '14:25', end: '14:50' }]);
+
+  previous.endAt = at('12:45');
+  next.status = 'cancelled';
+  assert.deepEqual(beforeNext((await get(ids.barber, ids.short)).slots).at(-1), { start: '14:25', end: '14:50' });
+  next.status = 'booked';
+  const post = handler(appointmentRoutes(), 'post', '/');
+  const result = await invoke(post, {
+    barberId: ids.barber, serviceId: ids.short, date, time: '14:30',
+    phone: '0501234567', customerName: 'Fixture',
+  });
+  assert.equal(result.status, 201);
+  assert.equal(new Date(result.data.endAt).getTime(), next.startAt.getTime());
+});
+
+test('availability checks the active catalog for barbers without service assignments', async t => {
+  const b = barber();
+  b.barberServices = [];
+  const selected = { _id: ids.short, durationMin: 25, isActive: true };
+  const quicker = { _id: ids.long, durationMin: 5, isActive: true };
+  t.mock.method(Barber, 'findById', () => chain(b));
+  t.mock.method(Service, 'findById', () => chain(selected));
+  t.mock.method(Service, 'find', query => {
+    assert.deepEqual(query.isActive, { $ne: false });
+    return chain([selected, quicker].filter(service => service.isActive));
+  });
+  t.mock.method(Appointment, 'find', () => chain([{ startAt: at('09:55'), endAt: at('10:15') }]));
+  const get = await serve(t);
+  assert.deepEqual((await get(ids.barber, ids.short)).slots[1], { start: '09:25', end: '09:50' });
+  quicker.isActive = false;
+  assert.deepEqual((await get(ids.barber, ids.short)).slots[1], { start: '09:30', end: '09:55' });
+});

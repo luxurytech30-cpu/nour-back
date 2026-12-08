@@ -74,6 +74,7 @@ function makeSlots(openRanges, reservationMinutes, stepMinutes = reservationMinu
 async function buildBarberAvailability(barber, date, serviceId = null) {
   const slotMinutes = Number(barber.slotMinutes || 30);
   let reservationMinutes = mainServiceDuration(barber);
+  let shortestServiceMinutes = 0;
   serviceId = serviceId || (barber.barberServices?.some(item => String(item.serviceId) === MAIN_SERVICE_ID) ? MAIN_SERVICE_ID : null);
   const timeZone = getSafeTimeZone(barber.timezone || DEFAULT_TIME_ZONE);
 
@@ -83,8 +84,10 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
         barberId: barber._id,
         serviceId,
         barber,
+        includeShortestDuration: true,
       });
       reservationMinutes = Number(resolvedService.durationMin || slotMinutes);
+      shortestServiceMinutes = resolvedService.shortestDurationMin;
     } catch (error) {
       return {
         barberId: String(barber._id),
@@ -134,7 +137,12 @@ async function buildBarberAvailability(barber, date, serviceId = null) {
   ]);
 
   const now = new Date();
-  const slots = dynamicSlots(freeRanges, reservationMinutes).map(slot => ({ start: minToTime(slot.start), end: minToTime(slot.end) })).filter(slot => validateBookingPolicy(barber, zonedDateTimeToUtc(date, slot.start, timeZone), now).ok);
+  const slots = dynamicSlots(freeRanges, reservationMinutes, {
+    appointmentStarts: new Set(bookedRanges.map(([start]) => start)),
+    shortestServiceMinutes,
+  })
+    .map(({ start, end }) => ({ start: minToTime(start), end: minToTime(end) }))
+    .filter(({ start }) => validateBookingPolicy(barber, zonedDateTimeToUtc(date, start, timeZone), now).ok);
 
   return {
     barberId: String(barber._id),
