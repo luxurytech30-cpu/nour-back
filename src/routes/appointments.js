@@ -29,6 +29,12 @@ const {
 } = require("../utils/customerStore");
 const { resolveBarberServiceSelection } = require("../utils/barberServices");
 const {
+  applyPaymentBlock,
+  buildBlockedMessage,
+  buildUnblockUpdate,
+  serializePaymentBlock,
+} = require("../utils/customerBlock");
+const {
   BLOCKING_BARBER_STATUSES,
   BLOCKING_CUSTOMER_STATUSES,
   buildBarberOverlapQuery,
@@ -651,10 +657,22 @@ router.get("/", requireAuth, async (req, res) => {
     }
 
     const list = await Appointment.find(q)
-      .select("barberId startAt endAt status notes customerName phone serviceId service servicePrice serviceDurationMin bookingCode manageToken")
+      .select("barberId startAt endAt status notes customerName phone normalizedPhone serviceId service servicePrice serviceDurationMin bookingCode manageToken missedReport")
       .sort({ startAt: 1 })
       .populate("barberId", "name")
       .lean();
+
+    // Only admins see customer block state (used by report / release actions).
+    const blockedByPhone = new Map();
+    if (isAdmin(req) && list.length) {
+      const phones = [...new Set(list.map((a) => a.normalizedPhone || normalizeCustomerPhone(a.phone)).filter(Boolean))];
+      if (phones.length) {
+        const blocked = await Customer.find({ normalizedPhone: { $in: phones }, isBlocked: true })
+          .select("normalizedPhone isBlocked blockType blockReason paymentBlock")
+          .lean();
+        for (const c of blocked) blockedByPhone.set(c.normalizedPhone, c);
+      }
+    }
 
     const appointments = list.map((a) => {
       const barberObj =
@@ -689,6 +707,17 @@ router.get("/", requireAuth, async (req, res) => {
         },
         bookingCode: a.bookingCode || null,
         manageToken: a.manageToken || null,
+        missedReport: a.missedReport || "",
+        customerBlock: (() => {
+          const c = blockedByPhone.get(a.normalizedPhone || normalizeCustomerPhone(a.phone));
+          if (!c) return null;
+          return {
+            isBlocked: true,
+            blockType: c.blockType || "manual",
+            blockReason: c.blockReason || "",
+            paymentBlock: serializePaymentBlock(c),
+          };
+        })(),
       };
     });
 
@@ -782,15 +811,12 @@ router.post("/", optionalAuth, async (req, res) => {
             normalizedPhone: finalNormalizedPhone,
             isBlocked: true,
           })
-            .select("blockReason")
+            .select("blockReason blockType paymentBlock isBlocked")
             .lean();
           if (blockedCustomer) {
-            throw createHttpError(
-              403,
-              blockedCustomer.blockReason
-                ? `לא ניתן לקבוע תור חדש. סיבה: ${blockedCustomer.blockReason}`
-                : "לא ניתן לקבוע תור חדש עבור לקוח זה. יש ליצור קשר עם העסק.",
-            );
+            const error = createHttpError(403, buildBlockedMessage(blockedCustomer));
+            error.paymentBlock = serializePaymentBlock(blockedCustomer);
+            throw error;
           }
         }
       })(),
@@ -905,7 +931,10 @@ router.post("/", optionalAuth, async (req, res) => {
     });
   } catch (e) {
     console.error("CREATE APPOINTMENT ERROR:", e);
-    res.status(e.status || 500).json({ message: e.message });
+    res.status(e.status || 500).json({
+      message: e.message,
+      ...(e.paymentBlock ? { blocked: true, paymentBlock: e.paymentBlock } : {}),
+    });
   }
 });
 
@@ -1372,6 +1401,79 @@ router.delete("/:id/hard", requireAuth, async (req, res) => {
     res.json({ deleted: true });
   } catch (e) {
     res.status(500).json({ message: e.message });
+  }
+});
+
+async function loadAdminAppointment(req, res) {
+  if (!isAdmin(req)) {
+    res.status(403).json({ message: "Admin only" });
+    return null;
+  }
+  const appt = await Appointment.findById(req.params.id);
+  if (!appt) {
+    res.status(404).json({ message: "Not found" });
+    return null;
+  }
+  if (!(await canAdminAccessBarber(req, appt.barberId))) {
+    res.status(403).json({ message: "You can only manage your own appointments" });
+    return null;
+  }
+  return appt;
+}
+
+// POST /api/appointments/:id/report-missed  { kind: "late" | "no_show", amount? }
+// Blocks the customer until they pay the barber (Bit) for this appointment.
+router.post("/:id/report-missed", requireAuth, async (req, res) => {
+  try {
+    const appt = await loadAdminAppointment(req, res);
+    if (!appt) return;
+
+    const kind = req.body?.kind === "late" ? "late" : "no_show";
+    const customer = await applyPaymentBlock({
+      appointment: appt,
+      kind,
+      amount: req.body?.amount,
+      userId: req.user?._id,
+    });
+
+    appt.missedReport = kind;
+    if (kind === "no_show" && appt.status !== "cancelled") appt.status = "no_show";
+    await appt.save();
+
+    return res.json({
+      ok: true,
+      appointmentId: String(appt._id),
+      status: appt.status,
+      missedReport: appt.missedReport,
+      customerBlock: {
+        isBlocked: true,
+        blockType: "payment",
+        blockReason: customer?.blockReason || "",
+        paymentBlock: serializePaymentBlock(customer),
+      },
+    });
+  } catch (e) {
+    console.error("REPORT MISSED APPOINTMENT ERROR:", e);
+    res.status(e.status || 500).json({ message: e.message });
+  }
+});
+
+// POST /api/appointments/:id/release-block — barber confirms payment, unblock.
+router.post("/:id/release-block", requireAuth, async (req, res) => {
+  try {
+    const appt = await loadAdminAppointment(req, res);
+    if (!appt) return;
+
+    const normalizedPhone = appt.normalizedPhone || normalizeCustomerPhone(appt.phone);
+    if (!normalizedPhone) {
+      return res.status(400).json({ message: "לתור אין מספר טלפון תקין" });
+    }
+
+    await Customer.updateOne({ normalizedPhone }, buildUnblockUpdate());
+    return res.json({ ok: true, appointmentId: String(appt._id), customerBlock: null });
+  } catch (e) {
+    console.error("RELEASE CUSTOMER BLOCK ERROR:", e);
+    res.status(e.status || 500).json({ message: e.message });
   }
 });
 

@@ -378,6 +378,7 @@ const crypto = require("crypto");
 const Waitlist = require("../models/Waitlist");
 const Appointment = require("../models/Appointment");
 const Customer = require("../models/Customer");
+const { buildBlockedMessage, serializePaymentBlock } = require("../utils/customerBlock");
 const Barber = require("../models/Barber");
 const Service = require("../models/Service");
 const BarberBookingLock = require("../models/BarberBookingLock");
@@ -670,16 +671,14 @@ router.post("/", async (req, res) => {
       normalizedPhone,
       isBlocked: true,
     })
-      .select("blockReason")
+      .select("blockReason blockType paymentBlock isBlocked")
       .lean();
     if (blockedCustomer) {
-      return res.status(403).json(
-        fail(
-          blockedCustomer.blockReason
-            ? `לא ניתן להצטרף לרשימת ההמתנה. סיבה: ${blockedCustomer.blockReason}`
-            : "לא ניתן לקבוע תור חדש עבור לקוח זה. יש ליצור קשר עם העסק.",
-        ),
-      );
+      return res.status(403).json({
+        ...fail(buildBlockedMessage(blockedCustomer, "waitlist")),
+        blocked: true,
+        paymentBlock: serializePaymentBlock(blockedCustomer),
+      });
     }
 
     const existingActiveAppointmentQuery = buildCustomerFutureAppointmentQuery({

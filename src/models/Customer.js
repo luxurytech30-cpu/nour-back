@@ -21,12 +21,32 @@ const CustomerSchema = new mongoose.Schema(
         "otp",
         "appointment",
         "manual",
+        "admin_block",
       ],
       default: "manual",
     },
     lastVerifiedAt: { type: Date, default: null },
     isBlocked: { type: Boolean, default: false, index: true },
     blockReason: { type: String, default: "", trim: true },
+    // "payment" = blocked until the customer pays (Bit) for a late / no-show
+    // appointment; the barber releases it manually after payment.
+    blockType: { type: String, enum: ["manual", "payment"], default: "manual" },
+    paymentBlock: {
+      type: new mongoose.Schema(
+        {
+          kind: { type: String, enum: ["late", "no_show"], default: "no_show" },
+          amount: { type: Number, default: 0 },
+          appointmentId: { type: mongoose.Schema.Types.ObjectId, ref: "Appointment", default: null },
+          appointmentStartAt: { type: Date, default: null },
+          barberId: { type: mongoose.Schema.Types.ObjectId, ref: "Barber", default: null },
+          barberName: { type: String, default: "" },
+          barberPhone: { type: String, default: "" },
+          serviceName: { type: String, default: "" },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
     blockedAt: { type: Date, default: null },
     blockedByUserId: {
       type: mongoose.Schema.Types.ObjectId,

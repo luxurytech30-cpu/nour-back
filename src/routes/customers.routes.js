@@ -10,6 +10,70 @@ const {
   upsertCustomer,
 } = require("../utils/customerStore");
 const { sendBroadcastTemplate } = require("../utils/sendMessageWa");
+const Appointment = require("../models/Appointment");
+const { getMainAdminStatusForUser, getAuthorizedBarberId } = require("../middleware/admin");
+const {
+  applyPaymentBlock,
+  buildBlockedMessage,
+  buildUnblockUpdate,
+  serializePaymentBlock,
+} = require("../utils/customerBlock");
+
+/**
+ * Payment-block from the customers page: charge for the customer's most recent
+ * past appointment (that this admin may manage).
+ */
+async function paymentBlockCustomer(req, customer) {
+  const isMainAdmin = await getMainAdminStatusForUser(req.user);
+  const ownBarberId = isMainAdmin ? null : await getAuthorizedBarberId(req);
+  if (!isMainAdmin && !ownBarberId) {
+    const error = new Error("אין לך הרשאה לחסום לקוח לתשלום");
+    error.status = 403;
+    throw error;
+  }
+
+  const query = {
+    normalizedPhone: customer.normalizedPhone,
+    startAt: { $lte: new Date() },
+    status: { $ne: "cancelled" },
+  };
+  if (ownBarberId) query.barberId = ownBarberId;
+
+  let appointment = await Appointment.findOne(query).sort({ startAt: -1 });
+  const kind = req.body?.kind === "late" ? "late" : "no_show";
+
+  if (!appointment) {
+    // No past appointment: block on behalf of the admin's own barber.
+    if (!ownBarberId) {
+      const error = new Error("לא נמצא תור קודם ללקוח. יש לדווח מתוך התור עצמו.");
+      error.status = 400;
+      throw error;
+    }
+    appointment = {
+      _id: null,
+      barberId: ownBarberId,
+      startAt: null,
+      customerName: customer.name,
+      phone: customer.phone || customer.normalizedPhone,
+      servicePrice: 0,
+      service: "",
+    };
+  }
+
+  const blocked = await applyPaymentBlock({
+    appointment,
+    kind,
+    amount: req.body?.amount,
+    userId: req.user?._id,
+  });
+
+  if (appointment._id && appointment.save) {
+    appointment.missedReport = kind;
+    if (kind === "no_show") appointment.status = "no_show";
+    await appointment.save();
+  }
+  return blocked;
+}
 
 const BROADCAST_BATCH_SIZE = 200;
 const BROADCAST_CONCURRENCY = 10;
@@ -52,6 +116,8 @@ function serializeCustomer(customer) {
     isBlocked: Boolean(customer.isBlocked),
     blockReason: customer.blockReason || "",
     blockedAt: customer.blockedAt || null,
+    blockType: customer.isBlocked ? customer.blockType || "manual" : "",
+    paymentBlock: serializePaymentBlock(customer),
   };
 }
 
@@ -67,6 +133,8 @@ router.get("/authorization", async (req, res) => {
       trusted: Boolean(customer?.trusted) && !customer?.isBlocked,
       blocked: Boolean(customer?.isBlocked),
       blockReason: customer?.blockReason || "",
+      blockMessage: customer?.isBlocked ? buildBlockedMessage(customer) : "",
+      paymentBlock: serializePaymentBlock(customer),
       customer: customer ? serializeCustomer(customer) : null,
     });
   } catch (error) {
@@ -105,7 +173,7 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
     }
 
     const customers = await Customer.find(filter)
-      .select("name normalizedName phone normalizedPhone trusted source isBlocked blockReason blockedAt")
+      .select("name normalizedName phone normalizedPhone trusted source isBlocked blockReason blockedAt blockType paymentBlock")
       .sort({ updatedAt: -1 })
       .limit(limit)
       .lean();
@@ -121,16 +189,28 @@ router.patch("/:id/block", requireAuth, requireAdmin, async (req, res) => {
   try {
     const blocked = req.body?.blocked !== false;
     const reason = String(req.body?.reason || "").trim();
+
+    if (blocked && req.body?.type === "payment") {
+      const existing = await Customer.findById(req.params.id).lean();
+      if (!existing) return res.status(404).json({ message: "Customer not found" });
+      const customer = await paymentBlockCustomer(req, existing);
+      return res.json({ customer: serializeCustomer(customer) });
+    }
+
     const customer = await Customer.findByIdAndUpdate(
       req.params.id,
-      {
-        $set: {
-          isBlocked: blocked,
-          blockReason: blocked ? reason : "",
-          blockedAt: blocked ? new Date() : null,
-          blockedByUserId: blocked ? req.user?._id || null : null,
-        },
-      },
+      blocked
+        ? {
+            $set: {
+              isBlocked: true,
+              blockType: "manual",
+              paymentBlock: null,
+              blockReason: reason,
+              blockedAt: new Date(),
+              blockedByUserId: req.user?._id || null,
+            },
+          }
+        : buildUnblockUpdate(),
       { new: true },
     ).lean();
 
@@ -138,7 +218,7 @@ router.patch("/:id/block", requireAuth, requireAdmin, async (req, res) => {
     return res.json({ customer: serializeCustomer(customer) });
   } catch (error) {
     console.error("UPDATE CUSTOMER BLOCK ERROR:", error);
-    return res.status(500).json({ message: error.message });
+    return res.status(error.status || 500).json({ message: error.message });
   }
 });
 
@@ -168,6 +248,8 @@ router.post("/block-by-phone", requireAuth, requireAdmin, async (req, res) => {
     }
 
     customer.isBlocked = blocked;
+    customer.blockType = "manual";
+    customer.paymentBlock = null;
     customer.blockReason = blocked ? reason : "";
     customer.blockedAt = blocked ? new Date() : null;
     customer.blockedByUserId = blocked ? req.user?._id || null : null;

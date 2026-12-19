@@ -435,7 +435,7 @@ const { backgroundJobsEnabled, jobsDisabledResult } = require("../config/backgro
 const cron = require("node-cron");
 const Appointment = require("../models/Appointment");
 const ReportDispatchLog = require("../models/ReportDispatchLog");
-const { sendDailyReportTemplate, sendMonthlyReportTemplate } = require("./sendMessageWa");
+const { sendDailyReportTemplate, sendMonthlyReportTemplate, normalizeIsraeliPhone } = require("./sendMessageWa");
 const Service = require("../models/Service");
 const Barber = require("../models/Barber");
 const {
@@ -446,6 +446,17 @@ const {
 
 const ADMIN_WHATSAPP_PHONE = process.env.ADMIN_WHATSAPP_PHONE || "0543596761";
 const REPORT_TIMEZONE = "Asia/Jerusalem";
+
+// Meta "accepts" messages to any well-formed number and fails delivery later,
+// so a typo here silently swallows reports. Require an Israeli mobile.
+function assertValidAdminPhone() {
+  const normalized = normalizeIsraeliPhone(ADMIN_WHATSAPP_PHONE);
+  if (!/^9725\d{8}$/.test(normalized)) {
+    throw new Error(
+      "ADMIN_WHATSAPP_PHONE is not a valid Israeli mobile number (expected 05XXXXXXXX)",
+    );
+  }
+}
 const DAILY_HOUR = 21;
 const DAILY_MINUTE = 0;
 const MONTHLY_HOUR = 21;
@@ -748,6 +759,7 @@ async function sendDailyReport(targetDate = new Date(), options = {}) {
 
   let reportData;
   try {
+    assertValidAdminPhone();
     const previous = force ? null : await getDispatchLog("daily", key);
     let delivery = previous?.delivery;
     if (!delivery) {
@@ -814,6 +826,7 @@ async function sendMonthlyReport(year, monthIndex) {
     return;
   }
 
+  assertValidAdminPhone();
   const reportData = await buildMonthlyReportData(year, monthIndex);
   if (!backgroundJobsEnabled()) return jobsDisabledResult();
   const metaResponse = await sendMonthlyReportTemplate(

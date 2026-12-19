@@ -93,8 +93,12 @@ app.use((req, res, next) => {
     );
     if (match) {
       // Creating/editing an appointment can also upsert its customer record.
-      const resources = match[0] === "/api/appointments" && ["POST", "PATCH"].includes(req.method)
+      let resources = match[0] === "/api/appointments" && ["POST", "PATCH"].includes(req.method)
         ? [...match[1], "customers"] : match[1];
+      // Block changes are shown on appointments (report / release buttons).
+      if (match[0] === "/api/customers" && /block/.test(req.path)) {
+        resources = [...resources, "appointments"];
+      }
       broadcastAdminChange(resources);
     }
   });

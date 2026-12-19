@@ -83,6 +83,13 @@ const AppointmentSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Barber reported the customer was late / did not show (payment block).
+    missedReport: {
+      type: String,
+      enum: ["", "late", "no_show"],
+      default: "",
+    },
+
     customerReminderSentAt: { type: Date, default: null },
     customerReminderForStartAt: { type: Date, default: null },
   },
